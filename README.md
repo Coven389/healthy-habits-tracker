@@ -1,7 +1,22 @@
 # Healthy Habits Tracker
 
-A full-stack React and Express wellness tracker with authentication, habit
-tracking, scheduling, progress charts, wellness articles, and a dashboard.
+A React + Vite wellness tracker: check off 7 daily habits, follow a
+suggested schedule, see streaks and progress charts, read wellness
+articles, and view a dashboard.
+
+## How data works (important)
+
+This is a **fully client-side** website. There is no account, no password,
+and no server database: your name and habit history are stored only in
+your browser's `localStorage`, on this device. Clearing browser site data
+deletes the history, and history does not sync between devices.
+
+The original version used an Express server + PostgreSQL + Replit Auth,
+but that server code was missing from this repository and cannot run on
+Cloudflare static hosting, so the repair replaced it with the local data
+layer in `client/src/lib/habits.ts`. If real accounts and cross-device
+sync are wanted later, that module is the seam to swap for Supabase Auth +
+Postgres.
 
 ## Run locally
 
@@ -10,53 +25,27 @@ npm install
 npm run dev
 ```
 
-The app runs on port `5000`.
-
 ## Production build
 
 ```bash
-npm run build
-npm run start
+npm run build     # outputs dist/public
+npm run preview   # serve the production build locally
+npm run check     # TypeScript typecheck
 ```
 
-The server needs these environment variables:
+No environment variables or secrets are needed.
 
-- `DATABASE_URL` — PostgreSQL connection string
-- `SESSION_SECRET` — a long random session secret
-- `REPL_ID` — required for the included Replit Auth setup
-- `ISSUER_URL` — optional; defaults to `https://replit.com/oidc`
+## Publish on Cloudflare
 
-Run `npm run db:push` after configuring `DATABASE_URL` to create/update the
-database schema.
-
-## GitHub
-
-1. Create a new GitHub repository.
-2. Extract this ZIP and upload the project files, or push them with Git.
-3. Do not upload `node_modules`, `dist`, or any `.env` file.
-4. Add the environment variables in the service where you deploy the app.
-
-## Cloudflare compatibility
-
-This project is GitHub-ready, but it is **not a Cloudflare Pages-only app** in
-its current form. The frontend is built with Vite, while authentication,
-sessions, API routes, and PostgreSQL access run in the Express server.
-
-For the complete app, deploy the Node/Express server on a Node-compatible host
-and use Cloudflare as the DNS, proxy, or custom-domain layer.
-
-If you deploy only the Vite output to Cloudflare Pages:
+The site is designed for Cloudflare Workers static assets
+(`wrangler.jsonc`, worker name `healthy-habits-tracker`, assets
+`dist/public`, SPA fallback for deep links like `/progress`).
 
 - Build command: `npm run build`
-- Output directory: `dist/public`
-
-Only the static frontend will be available. Login, session persistence, and
-server-backed features will not work because Cloudflare Pages will not run the
-included Express server or PostgreSQL connection.
-
-To run the complete application directly on Cloudflare, the server would need
-to be migrated to Cloudflare Workers, with authentication and database access
-rewritten for Cloudflare-compatible services.
+- Deploy: connect this GitHub repo to the existing
+  `healthy-habits-tracker` Worker in the Cloudflare dashboard
+  (Workers & Pages → healthy-habits-tracker → Settings → Build), or run
+  `npx wrangler deploy` after building.
 
 ## License
 
