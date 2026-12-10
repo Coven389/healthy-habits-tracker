@@ -1,6 +1,8 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "healthy-habits-tracker-website",
+  // Must match the existing Cloudflare Worker name so deploys update it
+  // instead of creating a second worker.
+  "name": "healthy-habits-tracker",
   "compatibility_date": "2026-09-03",
   "assets": {
     "directory": "./dist/public",

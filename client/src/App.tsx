@@ -60,20 +60,20 @@ function AuthenticatedApp() {
                   {user?.firstName || "User"}
                 </span>
               </div>
-              <a href="/api/logout">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  disabled={isLoggingOut}
-                  data-testid="button-logout"
-                >
-                  {isLoggingOut ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <LogOut className="w-4 h-4" />
-                  )}
-                </Button>
-              </a>
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={isLoggingOut}
+                onClick={logout}
+                aria-label="Sign out (forgets the local name; habit history stays on this device)"
+                data-testid="button-logout"
+              >
+                {isLoggingOut ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <LogOut className="w-4 h-4" />
+                )}
+              </Button>
             </div>
           </header>
           <main className="flex-1 overflow-auto">
