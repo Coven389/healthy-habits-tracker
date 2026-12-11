@@ -31,7 +31,7 @@ function Router() {
 }
 
 function AuthenticatedApp() {
-  const { user, logout, isLoggingOut } = useAuth();
+  const { user, logout, isLoggingOut, account } = useAuth();
 
   const style = {
     "--sidebar-width": "14rem",
@@ -58,6 +58,12 @@ function AuthenticatedApp() {
                 </Avatar>
                 <span className="text-sm font-medium hidden sm:inline" data-testid="text-user-name">
                   {user?.firstName || "User"}
+                  {account ? (
+                    <span className="text-muted-foreground font-normal">
+                      {" "}
+                      · {account.email}
+                    </span>
+                  ) : null}
                 </span>
               </div>
               <Button
@@ -65,7 +71,11 @@ function AuthenticatedApp() {
                 size="icon"
                 disabled={isLoggingOut}
                 onClick={logout}
-                aria-label="Sign out (forgets the local name; habit history stays on this device)"
+                aria-label={
+                  account
+                    ? "Sign out of account (habit history stays on this device)"
+                    : "Sign out (forgets the local name; habit history stays on this device)"
+                }
                 data-testid="button-logout"
               >
                 {isLoggingOut ? (

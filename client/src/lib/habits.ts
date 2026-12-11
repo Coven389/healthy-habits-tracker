@@ -9,7 +9,7 @@
  * IMPORTANT: all data stays in this browser on this device. There is no
  * account, no password, and nothing is sent to a server. Clearing browser
  * site data deletes the history. If real accounts / cross-device sync are
- * wanted later, swap this module for Supabase Auth + Postgres calls behind
+ * wanted later, swap this module for Neon Auth + Postgres calls behind
  * the same function signatures.
  */
 

@@ -6,6 +6,7 @@ import {
   saveStore,
   type Store,
 } from "@/lib/habits";
+import { pushEntry } from "@/lib/sync";
 
 /** React binding for the localStorage store in lib/habits.ts. */
 export function useHabits() {
@@ -29,11 +30,14 @@ export function useHabits() {
 
   const toggleHabit = useCallback(
     (habitId: string, key: string = dateKey(0)) => {
+      const nextValue = !loadStore().days[key]?.[habitId];
       update((draft) => {
         const day = { ...(draft.days[key] ?? {}) };
-        day[habitId] = !day[habitId];
+        day[habitId] = nextValue;
         return { ...draft, days: { ...draft.days, [key]: day } };
       });
+      // Write through to Neon when signed in; no-op in guest mode.
+      pushEntry(key, habitId, nextValue);
     },
     [update],
   );
