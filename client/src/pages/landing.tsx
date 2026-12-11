@@ -13,7 +13,8 @@ import {
 } from "@/components/ui/card";
 
 function AccountCard() {
-  const { signInEmail, signUpEmail, signInGoogle } = useAuth();
+  const { signInEmail, signUpEmail, signInGoogle, signInMicrosoft } =
+    useAuth();
   const [mode, setMode] = useState<"sign-in" | "sign-up">("sign-in");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -116,10 +117,41 @@ function AccountCard() {
             type="button"
             variant="outline"
             disabled={busy}
-            onClick={() => void signInGoogle()}
+            onClick={() => {
+              setBusy(true);
+              setMessage(null);
+              signInGoogle().catch((err: unknown) => {
+                setMessage(
+                  err instanceof Error
+                    ? err.message
+                    : "Google sign-in isn't available yet.",
+                );
+                setBusy(false);
+              });
+            }}
             data-testid="button-google"
           >
             Continue with Google
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              setMessage(null);
+              signInMicrosoft().catch((err: unknown) => {
+                setMessage(
+                  err instanceof Error
+                    ? err.message
+                    : "Microsoft sign-in isn't available yet.",
+                );
+                setBusy(false);
+              });
+            }}
+            data-testid="button-microsoft"
+          >
+            Continue with Microsoft
           </Button>
           <button
             type="button"
