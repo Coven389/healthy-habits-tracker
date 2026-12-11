@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CheckSquare, Flame, Sparkles } from "lucide-react";
 import { useHabits } from "@/hooks/use-habits";
+import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -11,8 +12,135 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
+function AccountCard() {
+  const { signInEmail, signUpEmail, signInGoogle } = useAuth();
+  const [mode, setMode] = useState<"sign-in" | "sign-up">("sign-in");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const submit = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      if (mode === "sign-in") {
+        await signInEmail(email.trim(), password);
+      } else {
+        const { needsVerification } = await signUpEmail(
+          name.trim() || "Friend",
+          email.trim(),
+          password,
+        );
+        if (needsVerification) {
+          setMessage(
+            "Account created — check your email for a verification code/link, then sign in.",
+          );
+          setMode("sign-in");
+        }
+      }
+    } catch (err) {
+      setMessage(
+        err instanceof Error
+          ? err.message
+          : "Something went wrong. Please try again.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card className="mt-4 w-full max-w-md">
+      <CardHeader>
+        <CardTitle>
+          {mode === "sign-in" ? "Sign in to sync" : "Create an account"}
+        </CardTitle>
+        <CardDescription>
+          Optional — an account syncs your habits across devices. Guest mode
+          above keeps working without one.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+          className="flex flex-col gap-3"
+        >
+          {mode === "sign-up" && (
+            <Input
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="Your name"
+              autoComplete="name"
+              data-testid="input-account-name"
+            />
+          )}
+          <Input
+            type="email"
+            required
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            placeholder="Email"
+            autoComplete="email"
+            data-testid="input-account-email"
+          />
+          <Input
+            type="password"
+            required
+            minLength={8}
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            placeholder="Password (8+ characters)"
+            autoComplete={
+              mode === "sign-in" ? "current-password" : "new-password"
+            }
+            data-testid="input-account-password"
+          />
+          {message && (
+            <p className="text-sm text-muted-foreground" role="status">
+              {message}
+            </p>
+          )}
+          <Button type="submit" disabled={busy} data-testid="button-account">
+            {busy
+              ? "Please wait…"
+              : mode === "sign-in"
+                ? "Sign in"
+                : "Create account"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void signInGoogle()}
+            data-testid="button-google"
+          >
+            Continue with Google
+          </Button>
+          <button
+            type="button"
+            className="text-sm text-muted-foreground underline"
+            onClick={() =>
+              setMode(mode === "sign-in" ? "sign-up" : "sign-in")
+            }
+          >
+            {mode === "sign-in"
+              ? "New here? Create an account"
+              : "Already have an account? Sign in"}
+          </button>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function Landing() {
   const { setProfile } = useHabits();
+  const { neonConfigured } = useAuth();
   const [name, setName] = useState("");
 
   const start = () => {
@@ -75,6 +203,8 @@ export default function Landing() {
           </form>
         </CardContent>
       </Card>
+
+      {neonConfigured && <AccountCard />}
 
       <div className="mt-10 grid w-full max-w-3xl gap-4 sm:grid-cols-2">
         <Card>
