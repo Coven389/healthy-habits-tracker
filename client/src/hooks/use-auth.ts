@@ -102,14 +102,43 @@ export function useAuth() {
     [adoptSession],
   );
 
-  const signInGoogle = useCallback(async () => {
-    if (!neon) throw new Error("Accounts are not configured.");
-    await neon.auth.signIn.social({
-      provider: "google",
-      callbackURL: window.location.origin,
-    });
-    // Redirects to Google; session is restored on return by the effect.
-  }, []);
+  const signInSocial = useCallback(
+    async (provider: "google" | "microsoft") => {
+      if (!neon) throw new Error("Accounts are not configured.");
+      const label = provider === "google" ? "Google" : "Microsoft";
+      let result: unknown;
+      try {
+        result = await neon.auth.signIn.social({
+          provider,
+          callbackURL: window.location.origin,
+        });
+      } catch {
+        throw new Error(
+          `${label} sign-in isn't available yet. Please use email sign-in for now.`,
+        );
+      }
+      // Better Auth returns { error } instead of throwing when the
+      // provider isn't configured on the Neon branch yet.
+      const error = (result as { error?: { message?: string } } | null)
+        ?.error;
+      if (error) {
+        throw new Error(
+          `${label} sign-in isn't available yet. Please use email sign-in for now.`,
+        );
+      }
+      // Redirects to the provider; session is restored on return.
+    },
+    [],
+  );
+
+  const signInGoogle = useCallback(
+    () => signInSocial("google"),
+    [signInSocial],
+  );
+  const signInMicrosoft = useCallback(
+    () => signInSocial("microsoft"),
+    [signInSocial],
+  );
 
   const logout = useCallback(async () => {
     if (account && neon) {
@@ -153,5 +182,6 @@ export function useAuth() {
     signInEmail,
     signUpEmail,
     signInGoogle,
+    signInMicrosoft,
   };
 }
