@@ -17,7 +17,7 @@ import Home from "@/pages/home";
 import Schedule from "@/pages/schedule";
 import Dashboard from "@/pages/dashboard";
 import ProgressPage from "@/pages/progress";
-import Articles from "@/pages/articles";
+import Articles, { ArticleReader } from "@/pages/articles";
 
 /** Tracker pages (sidebar shell). Daily check-in lives at /habits now
  * that / is the public home page; other tracker routes are unchanged. */
@@ -28,6 +28,7 @@ function TrackerRouter() {
       <Route path="/schedule" component={Schedule} />
       <Route path="/progress" component={ProgressPage} />
       <Route path="/articles" component={Articles} />
+      <Route path="/articles/:slug" component={ArticleReader} />
       <Route path="/dashboard" component={Dashboard} />
       <Route component={NotFound} />
     </Switch>
@@ -114,7 +115,14 @@ function TrackerApp() {
   );
 }
 
-const TRACKER_PATHS = ["/habits", "/schedule", "/progress", "/articles", "/dashboard"];
+const TRACKER_PATHS = [
+  "/habits",
+  "/schedule",
+  "/progress",
+  "/articles",
+  "/articles/:slug",
+  "/dashboard",
+];
 
 function AppContent() {
   const { isLoading, isAuthenticated } = useAuth();

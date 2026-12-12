@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { CheckSquare, Flame, Link2, Target, Trophy } from "lucide-react";
+import { BookOpen, CheckSquare, Flame, Link2, Target, Trophy } from "lucide-react";
+import { Link } from "wouter";
+import { articleOfTheDay } from "@/lib/articles";
+import { Badge } from "@/components/ui/badge";
 import { useHabits } from "@/hooks/use-habits";
 import { useAuth } from "@/hooks/use-auth";
 import { consumeAuthError } from "@/lib/auth-errors";
@@ -124,6 +127,35 @@ function ConnectedAccountsCard() {
   );
 }
 
+function ArticleOfTheDayCard() {
+  const article = articleOfTheDay();
+  return (
+    <Card className="mt-6">
+      <CardHeader className="pb-2">
+        <CardDescription className="flex items-center gap-2">
+          <BookOpen className="h-4 w-4 text-primary" />
+          Article of the day
+          <Badge variant="secondary">{article.category}</Badge>
+          <span>{article.readMinutes} min read</span>
+        </CardDescription>
+        <CardTitle className="text-lg leading-snug">
+          <Link href={`/articles/${article.slug}`} className="hover:underline">
+            {article.title}
+          </Link>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <p className="line-clamp-2 text-sm text-muted-foreground">
+          {article.paragraphs[0]}
+        </p>
+        <Button asChild variant="ghost" className="px-0 pt-2">
+          <Link href={`/articles/${article.slug}`}>Read today's article</Link>
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function Dashboard() {
   const { store, resetAllData } = useHabits();
   const { account } = useAuth();
@@ -161,6 +193,8 @@ export default function Dashboard() {
           </Card>
         ))}
       </div>
+
+      <ArticleOfTheDayCard />
 
       <ConnectedAccountsCard />
 
