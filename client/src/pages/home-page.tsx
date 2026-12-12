@@ -244,12 +244,6 @@ export default function HomePage() {
             )}
           </CardContent>
         </Card>
-
-        <img
-          src="/wellness-illustration.png"
-          alt="Wellness illustration"
-          className="mt-10 w-full max-w-3xl rounded-xl border object-cover"
-        />
       </div>
     </PublicLayout>
   );
