@@ -8,9 +8,14 @@ export default function NotFound() {
       <p className="mt-2 text-muted-foreground">
         That page doesn't exist. Let's get you back to your habits.
       </p>
-      <Button asChild className="mt-6">
-        <Link href="/">Back to today's habits</Link>
-      </Button>
+      <div className="mt-6 flex gap-3">
+        <Button asChild>
+          <Link href="/habits">Today's habits</Link>
+        </Button>
+        <Button asChild variant="outline">
+          <Link href="/">Home</Link>
+        </Button>
+      </div>
     </div>
   );
 }

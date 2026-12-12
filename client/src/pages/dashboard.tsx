@@ -1,6 +1,8 @@
-import { useState } from "react";
-import { CheckSquare, Flame, Target, Trophy } from "lucide-react";
+import { useEffect, useState } from "react";
+import { CheckSquare, Flame, Link2, Target, Trophy } from "lucide-react";
 import { useHabits } from "@/hooks/use-habits";
+import { useAuth } from "@/hooks/use-auth";
+import { consumeAuthError } from "@/lib/auth-errors";
 import {
   bestStreak,
   completionRate,
@@ -20,8 +22,111 @@ import {
 } from "@/components/ui/card";
 import { toast } from "@/hooks/use-toast";
 
+function ConnectedAccountsCard() {
+  const { account, listLinkedProviders, linkSocialAccount } = useAuth();
+  const [providers, setProviders] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    // A failed link attempt returns here with ?error=<code>.
+    setMessage(consumeAuthError());
+    let cancelled = false;
+    listLinkedProviders().then((list) => {
+      if (!cancelled) setProviders(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [listLinkedProviders]);
+
+  if (!account) return null;
+
+  const connect = (provider: "google" | "microsoft") => {
+    setBusy(provider);
+    setMessage(null);
+    linkSocialAccount(provider).catch((err: unknown) => {
+      setMessage(
+        err instanceof Error
+          ? err.message
+          : "Couldn't start connecting. Please try again.",
+      );
+      setBusy(null);
+    });
+  };
+
+  const rows = [
+    { id: "credential", label: "Email & password / magic link" },
+    { id: "google", label: "Google" },
+    { id: "microsoft", label: "Microsoft" },
+  ] as const;
+
+  return (
+    <Card className="mt-6">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Link2 className="h-4 w-4 text-primary" />
+          Connected sign-in methods
+        </CardTitle>
+        <CardDescription>
+          Connect Google or Microsoft to {account.email} so any of them
+          signs into this same account and habit history. The provider
+          account must use the same email.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        {rows.map((row) => {
+          const connected = providers?.includes(row.id);
+          return (
+            <div
+              key={row.id}
+              className="flex items-center justify-between gap-3"
+            >
+              <span className="text-sm font-medium">{row.label}</span>
+              {providers === null ? (
+                <span className="text-sm text-muted-foreground">
+                  Checking…
+                </span>
+              ) : connected ? (
+                <span
+                  className="text-sm text-muted-foreground"
+                  data-testid={`connected-${row.id}`}
+                >
+                  Connected
+                </span>
+              ) : row.id === "credential" ? (
+                <span className="text-sm text-muted-foreground">
+                  Not set up
+                </span>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => connect(row.id)}
+                  data-testid={`button-connect-${row.id}`}
+                >
+                  {busy === row.id
+                    ? "Redirecting…"
+                    : `Connect ${row.label}`}
+                </Button>
+              )}
+            </div>
+          );
+        })}
+        {message && (
+          <p className="text-sm text-muted-foreground" role="status">
+            {message}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function Dashboard() {
   const { store, resetAllData } = useHabits();
+  const { account } = useAuth();
   const [confirmingReset, setConfirmingReset] = useState(false);
 
   const stats = [
@@ -57,13 +162,15 @@ export default function Dashboard() {
         ))}
       </div>
 
+      <ConnectedAccountsCard />
+
       <Card className="mt-6">
         <CardHeader>
           <CardTitle className="text-base">Your data</CardTitle>
           <CardDescription>
-            Everything is stored only in this browser on this device — there
-            is no account and nothing is uploaded. Clearing browser site data
-            will delete your history.
+            {account
+              ? `Signed in as ${account.email} — your check-offs sync to your account and are also kept on this device. Resetting below clears this device's local copy.`
+              : "You're in guest mode: everything is stored only in this browser on this device. Create an account to sync across devices — clearing browser site data will delete guest history."}
           </CardDescription>
         </CardHeader>
         <CardContent>

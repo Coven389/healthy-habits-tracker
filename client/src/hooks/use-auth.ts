@@ -189,7 +189,7 @@ export function useAuth() {
     if (!neon) throw new Error("Accounts are not configured.");
     const { error } = await neon.auth.signIn.magicLink({
       email,
-      callbackURL: window.location.origin,
+      callbackURL: `${window.location.origin}/habits`,
     });
     if (error) {
       throw new Error(
@@ -207,7 +207,13 @@ export function useAuth() {
       try {
         result = await neon.auth.signIn.social({
           provider,
-          callbackURL: window.location.origin,
+          callbackURL: `${window.location.origin}/habits`,
+          // On failure Neon redirects here with ?error=<code>; the
+          // sign-in page turns that into friendly guidance (e.g.
+          // account_not_linked: sign in by email, then connect the
+          // provider from the Dashboard) instead of Better Auth's
+          // default error page.
+          errorCallbackURL: `${window.location.origin}/sign-in`,
         });
       } catch {
         throw new Error(
@@ -235,6 +241,46 @@ export function useAuth() {
   const signInMicrosoft = useCallback(
     () => signInSocial("microsoft"),
     [signInSocial],
+  );
+
+  // Account linking: connect Google/Microsoft to the signed-in email
+  // account so any of them signs into the same user (same habit data).
+  // Server rules (Better Auth): the provider email must match the
+  // account email and be verified by the provider (for Microsoft that
+  // needs the xms_edov/acct ID-token claims in Entra), and the provider
+  // account must not already belong to a different user. Failures come
+  // back as ?error=<code> on errorCallbackURL.
+  const listLinkedProviders = useCallback(async (): Promise<string[]> => {
+    if (!neon) return [];
+    const { data, error } = await neon.auth.listAccounts();
+    if (error || !data) return [];
+    return data.map((a) => a.providerId);
+  }, []);
+
+  const linkSocialAccount = useCallback(
+    async (provider: "google" | "microsoft") => {
+      if (!neon) throw new Error("Accounts are not configured.");
+      const label = provider === "google" ? "Google" : "Microsoft";
+      const callbackURL = `${window.location.origin}/dashboard`;
+      let result: unknown;
+      try {
+        result = await neon.auth.linkSocial({ provider, callbackURL, errorCallbackURL: callbackURL });
+      } catch {
+        throw new Error(
+          `Couldn't start connecting ${label}. Please try again.`,
+        );
+      }
+      const error = (result as { error?: { message?: string } } | null)
+        ?.error;
+      if (error) {
+        throw new Error(
+          error.message ||
+            `Couldn't start connecting ${label}. Please try again.`,
+        );
+      }
+      // Redirects to the provider; returns to /dashboard either way.
+    },
+    [],
   );
 
   const logout = useCallback(async () => {
@@ -283,5 +329,7 @@ export function useAuth() {
     signInMagicLink,
     signInGoogle,
     signInMicrosoft,
+    listLinkedProviders,
+    linkSocialAccount,
   };
 }
