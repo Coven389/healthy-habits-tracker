@@ -10,10 +10,11 @@ import {
   SidebarMenuItem,
   SidebarHeader,
 } from "@/components/ui/sidebar";
-import { CheckSquare, Clock, BarChart3, TrendingUp, BookOpen, Sparkles } from "lucide-react";
+import { CheckSquare, Clock, BarChart3, TrendingUp, BookOpen, Sparkles, Home } from "lucide-react";
 
 const navItems = [
-  { title: "Habits", url: "/", icon: CheckSquare },
+  { title: "Home", url: "/", icon: Home },
+  { title: "Habits", url: "/habits", icon: CheckSquare },
   { title: "Schedule", url: "/schedule", icon: Clock },
   { title: "Progress", url: "/progress", icon: TrendingUp },
   { title: "Articles", url: "/articles", icon: BookOpen },
