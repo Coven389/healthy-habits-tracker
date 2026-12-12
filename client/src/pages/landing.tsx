@@ -13,21 +13,63 @@ import {
 } from "@/components/ui/card";
 
 function AccountCard() {
-  const { signInEmail, signUpEmail, signInGoogle, signInMicrosoft } =
-    useAuth();
-  const [mode, setMode] = useState<"sign-in" | "sign-up">("sign-in");
+  const {
+    signInEmail,
+    signUpEmail,
+    verifyEmailCode,
+    resendVerificationCode,
+    signInMagicLink,
+    signInGoogle,
+    signInMicrosoft,
+  } = useAuth();
+  const [mode, setMode] = useState<"sign-in" | "sign-up" | "verify">(
+    "sign-in",
+  );
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
+
+  const showError = (err: unknown, fallback: string) =>
+    setMessage(err instanceof Error ? err.message : fallback);
+
+  const startResendCooldown = () => {
+    setResendCooldown(30);
+    const timer = window.setInterval(() => {
+      setResendCooldown((seconds) => {
+        if (seconds <= 1) {
+          window.clearInterval(timer);
+          return 0;
+        }
+        return seconds - 1;
+      });
+    }, 1000);
+  };
 
   const submit = async () => {
     setBusy(true);
     setMessage(null);
     try {
-      if (mode === "sign-in") {
-        await signInEmail(email.trim(), password);
+      if (mode === "verify") {
+        await verifyEmailCode(email.trim(), code.trim());
+        // Session adopted by useAuth; App routes into the tracker.
+      } else if (mode === "sign-in") {
+        const { needsVerification } = await signInEmail(
+          email.trim(),
+          password,
+        );
+        if (needsVerification) {
+          // Make sure a fresh code is on its way, then ask for it.
+          await resendVerificationCode(email.trim()).catch(() => undefined);
+          setMode("verify");
+          setMessage(
+            "Your email isn't verified yet — we sent a code to your inbox. Enter it below.",
+          );
+          startResendCooldown();
+        }
       } else {
         const { needsVerification } = await signUpEmail(
           name.trim() || "Friend",
@@ -35,18 +77,48 @@ function AccountCard() {
           password,
         );
         if (needsVerification) {
+          setMode("verify");
           setMessage(
-            "Account created — check your email for a verification code/link, then sign in.",
+            "Account created — enter the verification code we emailed you.",
           );
-          setMode("sign-in");
+          startResendCooldown();
         }
       }
     } catch (err) {
+      showError(err, "Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resendCode = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await resendVerificationCode(email.trim());
+      setMessage("New code sent — check your email.");
+      startResendCooldown();
+    } catch (err) {
+      showError(err, "Couldn't resend the code. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendMagicLink = async () => {
+    if (!email.trim()) {
+      setMessage("Enter your email above first, then request a sign-in link.");
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    try {
+      await signInMagicLink(email.trim());
       setMessage(
-        err instanceof Error
-          ? err.message
-          : "Something went wrong. Please try again.",
+        "Check your email — we sent a sign-in link. It expires in 5 minutes.",
       );
+    } catch (err) {
+      showError(err, "Couldn't send the sign-in link. Please try again.");
     } finally {
       setBusy(false);
     }
@@ -56,11 +128,16 @@ function AccountCard() {
     <Card className="mt-4 w-full max-w-md">
       <CardHeader>
         <CardTitle>
-          {mode === "sign-in" ? "Sign in to sync" : "Create an account"}
+          {mode === "verify"
+            ? "Verify your email"
+            : mode === "sign-in"
+              ? "Sign in to sync"
+              : "Create an account"}
         </CardTitle>
         <CardDescription>
-          Optional — an account syncs your habits across devices. Guest mode
-          above keeps working without one.
+          {mode === "verify"
+            ? `Enter the code we emailed to ${email.trim() || "your inbox"}.`
+            : "Optional — an account syncs your habits across devices. Guest mode above keeps working without one."}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -71,36 +148,52 @@ function AccountCard() {
           }}
           className="flex flex-col gap-3"
         >
-          {mode === "sign-up" && (
+          {mode === "verify" ? (
             <Input
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Your name"
-              autoComplete="name"
-              data-testid="input-account-name"
+              value={code}
+              onChange={(event) =>
+                setCode(event.target.value.replace(/\D/g, "").slice(0, 8))
+              }
+              placeholder="Verification code"
+              autoComplete="one-time-code"
+              inputMode="numeric"
+              required
+              data-testid="input-verification-code"
             />
+          ) : (
+            <>
+              {mode === "sign-up" && (
+                <Input
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder="Your name"
+                  autoComplete="name"
+                  data-testid="input-account-name"
+                />
+              )}
+              <Input
+                type="email"
+                required
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="Email"
+                autoComplete="email"
+                data-testid="input-account-email"
+              />
+              <Input
+                type="password"
+                required
+                minLength={8}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Password (8+ characters)"
+                autoComplete={
+                  mode === "sign-in" ? "current-password" : "new-password"
+                }
+                data-testid="input-account-password"
+              />
+            </>
           )}
-          <Input
-            type="email"
-            required
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            placeholder="Email"
-            autoComplete="email"
-            data-testid="input-account-email"
-          />
-          <Input
-            type="password"
-            required
-            minLength={8}
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            placeholder="Password (8+ characters)"
-            autoComplete={
-              mode === "sign-in" ? "current-password" : "new-password"
-            }
-            data-testid="input-account-password"
-          />
           {message && (
             <p className="text-sm text-muted-foreground" role="status">
               {message}
@@ -109,9 +202,48 @@ function AccountCard() {
           <Button type="submit" disabled={busy} data-testid="button-account">
             {busy
               ? "Please wait…"
-              : mode === "sign-in"
-                ? "Sign in"
-                : "Create account"}
+              : mode === "verify"
+                ? "Verify and sign in"
+                : mode === "sign-in"
+                  ? "Sign in"
+                  : "Create account"}
+          </Button>
+          {mode === "verify" && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || resendCooldown > 0}
+                onClick={() => void resendCode()}
+                data-testid="button-resend-code"
+              >
+                {resendCooldown > 0
+                  ? `Resend code in ${resendCooldown}s`
+                  : "Resend code"}
+              </Button>
+              <button
+                type="button"
+                className="text-sm text-muted-foreground underline"
+                onClick={() => {
+                  setMode("sign-in");
+                  setCode("");
+                  setMessage(null);
+                }}
+              >
+                Use a different email
+              </button>
+            </>
+          )}
+          {mode !== "verify" && (
+            <>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void sendMagicLink()}
+            data-testid="button-magic-link"
+          >
+            Email me a sign-in link
           </Button>
           <Button
             type="button"
@@ -164,6 +296,8 @@ function AccountCard() {
               ? "New here? Create an account"
               : "Already have an account? Sign in"}
           </button>
+            </>
+          )}
         </form>
       </CardContent>
     </Card>

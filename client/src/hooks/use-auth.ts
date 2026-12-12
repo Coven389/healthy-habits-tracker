@@ -69,7 +69,20 @@ export function useAuth() {
   const signInEmail = useCallback(
     async (email: string, password: string) => {
       if (!neon) throw new Error("Accounts are not configured.");
-      const { data } = await neon.auth.signIn.email({ email, password });
+      const { data, error } = await neon.auth.signIn.email({
+        email,
+        password,
+      });
+      // Neon requires verified email (403 EMAIL_NOT_VERIFIED): route the
+      // user to the code-entry step instead of showing a dead-end error.
+      if (error?.code === "EMAIL_NOT_VERIFIED") {
+        return { needsVerification: true };
+      }
+      if (error) {
+        throw new Error(
+          error.message || "Sign-in failed. Please check your details.",
+        );
+      }
       if (data?.user) {
         await adoptSession({
           id: data.user.id,
@@ -78,6 +91,7 @@ export function useAuth() {
           image: data.user.image,
         });
       }
+      return { needsVerification: false };
     },
     [adoptSession],
   );
@@ -85,9 +99,18 @@ export function useAuth() {
   const signUpEmail = useCallback(
     async (name: string, email: string, password: string) => {
       if (!neon) throw new Error("Accounts are not configured.");
-      const { data } = await neon.auth.signUp.email({ name, email, password });
-      // If email verification is required, data.user exists but there may
-      // be no session yet; adopt only when a session came back.
+      const { data, error } = await neon.auth.signUp.email({
+        name,
+        email,
+        password,
+      });
+      if (error) {
+        throw new Error(
+          error.message || "Sign-up failed. Please try again.",
+        );
+      }
+      // Email verification is required on the Neon branch: data.user
+      // exists but token is null until the emailed code is entered.
       if (data?.user && data.token) {
         await adoptSession({
           id: data.user.id,
@@ -101,6 +124,80 @@ export function useAuth() {
     },
     [adoptSession],
   );
+
+  // Verify the emailed code (POST email-otp/verify-email). On success
+  // Neon establishes a session; adopt it so local history merges/syncs
+  // exactly like any other sign-in.
+  const verifyEmailCode = useCallback(
+    async (email: string, otp: string) => {
+      if (!neon) throw new Error("Accounts are not configured.");
+      const { data, error } = await neon.auth.emailOtp.verifyEmail({
+        email,
+        otp,
+      });
+      if (error) {
+        throw new Error(
+          error.code === "INVALID_OTP"
+            ? "That code isn't right or has expired. Check the email and try again, or resend a new code."
+            : error.message || "Verification failed. Please try again.",
+        );
+      }
+      if (data?.user && data.token) {
+        await adoptSession({
+          id: data.user.id,
+          email: data.user.email,
+          name: data.user.name,
+          image: data.user.image,
+        });
+        return;
+      }
+      // Verified but no token in the response: pick the session up.
+      const session = await neon.auth.getSession();
+      if (session.data?.user) {
+        await adoptSession({
+          id: session.data.user.id,
+          email: session.data.user.email,
+          name: session.data.user.name,
+          image: session.data.user.image,
+        });
+        return;
+      }
+      throw new Error(
+        "Email verified — please sign in with your email and password.",
+      );
+    },
+    [adoptSession],
+  );
+
+  const resendVerificationCode = useCallback(async (email: string) => {
+    if (!neon) throw new Error("Accounts are not configured.");
+    const { error } = await neon.auth.emailOtp.sendVerificationOtp({
+      email,
+      type: "email-verification",
+    });
+    if (error) {
+      throw new Error(
+        error.message || "Couldn't resend the code. Please try again.",
+      );
+    }
+  }, []);
+
+  // Passwordless sign-in (POST sign-in/magic-link). The emailed link
+  // verifies on Neon's auth domain and redirects back to callbackURL
+  // with a session, which the restore-on-load effect picks up.
+  const signInMagicLink = useCallback(async (email: string) => {
+    if (!neon) throw new Error("Accounts are not configured.");
+    const { error } = await neon.auth.signIn.magicLink({
+      email,
+      callbackURL: window.location.origin,
+    });
+    if (error) {
+      throw new Error(
+        error.message ||
+          "Couldn't send the sign-in link. Please try again.",
+      );
+    }
+  }, []);
 
   const signInSocial = useCallback(
     async (provider: "google" | "microsoft") => {
@@ -181,6 +278,9 @@ export function useAuth() {
     account,
     signInEmail,
     signUpEmail,
+    verifyEmailCode,
+    resendVerificationCode,
+    signInMagicLink,
     signInGoogle,
     signInMicrosoft,
   };
