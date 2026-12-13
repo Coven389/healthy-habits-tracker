@@ -10,6 +10,9 @@
  */
 
 import { addDays, dateKey, isDateKey, todayKey, type DateKey } from "./dates";
+import { STORAGE_MEMORY_ONLY_MESSAGE } from "./sync-queue";
+
+export { STORAGE_MEMORY_ONLY_MESSAGE };
 
 export { dateKey };
 export type { DateKey };
@@ -349,7 +352,22 @@ function normalizeStore(parsed: Partial<Store>): Store | null {
   };
 }
 
+// RC-38: when persisting fails (quota/blocked), the newest store is
+// kept in memory only and the failure is surfaced verbatim — it must
+// never read as "saved on this device", because closing the app/tab
+// loses it. A later successful save clears both.
+const memoryStores = new Map<string, Store>();
+const storePersistenceErrors = new Map<string, string>();
+
+export function getStorePersistenceError(
+  userId: string | null = namespaceUserId,
+): string | null {
+  return storePersistenceErrors.get(storageKey(userId)) ?? null;
+}
+
 export function loadStore(userId: string | null = namespaceUserId): Store {
+  const memory = memoryStores.get(storageKey(userId));
+  if (memory) return memory;
   if (typeof window === "undefined") return emptyStore();
   const raw = readRaw(storageKey(userId));
   if (raw) {
@@ -379,12 +397,21 @@ export function saveStore(
   store: Store,
   userId: string | null = namespaceUserId,
 ): boolean {
-  if (typeof window === "undefined") return false;
+  const key = storageKey(userId);
+  if (typeof window === "undefined") {
+    memoryStores.set(key, store);
+    storePersistenceErrors.set(key, STORAGE_MEMORY_ONLY_MESSAGE);
+    return false;
+  }
   let ok = true;
   try {
-    window.localStorage.setItem(storageKey(userId), JSON.stringify(store));
+    window.localStorage.setItem(key, JSON.stringify(store));
+    memoryStores.delete(key);
+    storePersistenceErrors.delete(key);
   } catch {
-    ok = false; // storage full/blocked; sync status surfaces this (RC-24)
+    ok = false; // RC-38: memory-only; sync status shows the explicit copy
+    memoryStores.set(key, store);
+    storePersistenceErrors.set(key, STORAGE_MEMORY_ONLY_MESSAGE);
   }
   window.dispatchEvent(new Event(STORE_EVENT));
   return ok;
@@ -392,6 +419,8 @@ export function saveStore(
 
 /** Remove a namespace entirely (signed-in reset / cache clear, RC-32). */
 export function clearStoreNamespace(userId: string | null) {
+  memoryStores.delete(storageKey(userId));
+  storePersistenceErrors.delete(storageKey(userId));
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(storageKey(userId));

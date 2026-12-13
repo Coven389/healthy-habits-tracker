@@ -90,6 +90,18 @@ create policy "habit_entries_delete_own" on public.habit_entries
 drop trigger if exists habits_account_reset_guard on public.habits;
 drop trigger if exists habit_entries_account_reset_guard on public.habit_entries;
 drop trigger if exists profiles_reset_guard on public.profiles;
+drop trigger if exists profiles_insert_guard on public.profiles;
+drop trigger if exists profiles_delete_guard on public.profiles;
+drop trigger if exists habits_reset_lock on public.habits;
+drop trigger if exists habit_entries_reset_lock on public.habit_entries;
+drop trigger if exists profiles_reset_lock on public.profiles;
+drop trigger if exists profiles_reset_lock_insert on public.profiles;
+-- Restore the legacy profiles grant/policy shape (schema.sql):
+-- Phase 1 revoked client DELETE and dropped the delete-own policy.
+grant select, insert, update, delete on public.profiles to authenticated;
+drop policy if exists "profiles_delete_own" on public.profiles;
+create policy "profiles_delete_own" on public.profiles
+  for delete to authenticated using ((select auth.user_id()) = user_id);
 drop trigger if exists habit_entries_compat on public.habit_entries;
 drop trigger if exists habit_entries_lww_guard on public.habit_entries;
 drop trigger if exists profiles_seed_default_habits on public.profiles;
@@ -132,6 +144,9 @@ drop function if exists public.reset_account_history(text, text, integer);
 drop function if exists public.seed_defaults_for_user(text);
 drop function if exists public.account_reset_guard();
 drop function if exists public.profiles_reset_guard();
+drop function if exists public.profiles_insert_guard();
+drop function if exists public.profiles_delete_guard();
+drop function if exists public.account_reset_statement_lock();
 drop function if exists public.upsert_habit_with_history(jsonb, jsonb, boolean, boolean);
 drop function if exists public.upsert_habit_with_history(jsonb, jsonb, boolean, boolean, text, integer);
 drop function if exists public.upsert_habit_with_history(jsonb, jsonb, boolean);

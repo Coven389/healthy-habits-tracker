@@ -2,6 +2,8 @@ import { neon } from "@/lib/neon";
 import {
   MAX_ACTIVE_HABITS,
   currentPeriod,
+  emptyStore,
+  getStorePersistenceError,
   isActive,
   loadStore,
   saveStore,
@@ -26,15 +28,22 @@ import {
   type CloudEntry,
 } from "@/lib/merge";
 import {
+  PAGINATION_ORDERS,
+  RESET_IN_PROGRESS_MESSAGE,
+  applyResetAck,
   clearQueue,
   deriveStatus,
   dropPreResetOps,
   enqueueOp,
+  fetchAllPages,
+  hasPendingReset,
   loadQueue,
+  monotonicResetGeneration,
   opsForUser,
   orderedOps,
   remapQueueOps,
   saveQueue,
+  shouldRefreshOnFocus,
   type SyncOp,
   type SyncStatus,
 } from "@/lib/sync-queue";
@@ -60,6 +69,7 @@ import {
  */
 
 export const SYNC_EVENT = "healthy-habits-tracker:sync-changed";
+export { RESET_IN_PROGRESS_MESSAGE };
 
 let currentUserId: string | null = null;
 let generation = 0;
@@ -93,18 +103,48 @@ export function setSyncUser(userId: string | null) {
   emitSync();
 }
 
+let lastFocusRefreshAt = 0;
 function bindOnlineListener() {
   if (onlineListenerBound || typeof window === "undefined") return;
   onlineListenerBound = true;
   window.addEventListener("online", () => {
     // RC-39: reconnect must pull fresh cloud data, not only flush uploads.
+    lastFocusRefreshAt = Date.now();
     if (currentUserId) void mergeOnSignIn(currentUserId);
     emitSync();
   });
   window.addEventListener("offline", emitSync);
+  // RC-39: returning to the app (focus / tab visible again) pulls
+  // fresh cloud data so another device's changes appear without a
+  // reload. Throttled; merge is single-flight per account.
+  const refreshOnReturn = () => {
+    if (!currentUserId) return;
+    const visible =
+      typeof document === "undefined" || document.visibilityState === "visible";
+    if (!shouldRefreshOnFocus(lastFocusRefreshAt, Date.now(), visible)) return;
+    lastFocusRefreshAt = Date.now();
+    void mergeOnSignIn(currentUserId);
+  };
+  window.addEventListener("focus", refreshOnReturn);
+  document.addEventListener("visibilitychange", refreshOnReturn);
+}
+
+/** RC-34B: a reset is queued/executing; mutations are paused. */
+export function isResetInProgress(userId: string | null = currentUserId): boolean {
+  return userId !== null && hasPendingReset(loadQueue(userId).ops, userId);
 }
 
 export function getSyncStatus(): SyncStatus {
+  // RC-38: a memory-only store failure outranks everything, guest too.
+  const storeError = getStorePersistenceError(currentUserId);
+  if (storeError) {
+    return {
+      state: "error",
+      pending: currentUserId ? pendingSyncCount(currentUserId) : 0,
+      error: storeError,
+      lastSyncedAt: null,
+    };
+  }
   if (!currentUserId) {
     return { state: "synced", pending: 0, lastSyncedAt: null };
   }
@@ -122,8 +162,11 @@ export function getSyncStatus(): SyncStatus {
 }
 
 export function retrySync() {
-  // Explicit sync = push + pull (RC-39).
+  // Explicit sync = push + pull (RC-39). Guest: retry persisting the
+  // memory-only store (RC-38).
   if (currentUserId) void mergeOnSignIn(currentUserId);
+  else saveStore(loadStore(null), null);
+  emitSync();
 }
 
 // ---------------------------------------------------------------------------
@@ -291,8 +334,12 @@ const opId = () =>
 // ---------------------------------------------------------------------------
 // Durable queue (RC-24)
 // ---------------------------------------------------------------------------
-function enqueue(userId: string, op: Omit<SyncOp, "id" | "userId" | "enqueuedAt" | "attempts" | "lastError">) {
+function enqueue(userId: string, op: Omit<SyncOp, "id" | "userId" | "enqueuedAt" | "attempts" | "lastError">): boolean {
   const queue = loadQueue(userId);
+  // RC-34B defense in depth (use-habits blocks before mutating local
+  // state; enqueueOp enforces it again): nothing intervenes in a
+  // pending reset, and a duplicate reset keeps the original resetId.
+  if (hasPendingReset(queue.ops, userId)) return false;
   const payload =
     op.payload && typeof op.payload === "object"
       ? {
@@ -314,6 +361,7 @@ function enqueue(userId: string, op: Omit<SyncOp, "id" | "userId" | "enqueuedAt"
   saveQueue(userId, next);
   emitSync();
   void flushQueue(userId);
+  return true;
 }
 
 async function executeOp(userId: string, op: SyncOp): Promise<void> {
@@ -396,6 +444,10 @@ async function executeOp(userId: string, op: SyncOp): Promise<void> {
       // and reseeds defaults atomically; guards then reject pre-reset
       // stale uploads from other devices. Idempotent per resetId, so a
       // retry after a lost ack never deletes post-reset data.
+      // RC-34B: the local namespace was NOT cleared when the reset was
+      // requested; it is replaced only now, on ack, so offline
+      // changes are never discarded before the reset actually runs
+      // (intervening changes were paused while it was pending).
       const p = op.payload as {
         resetId: string;
         resetAt: string;
@@ -408,29 +460,32 @@ async function executeOp(userId: string, op: SyncOp): Promise<void> {
           p.resetGeneration ?? loadStore(userId).resetGeneration,
       });
       if (error) throw new Error(error.message);
-      const result = data as {
-        reset_generation?: number;
-        reset_at?: string;
-      } | null;
-      if (result?.reset_at) {
-        const store = loadStore(userId);
-        saveStore(
-          {
-            ...store,
-            resetAt: result.reset_at,
-            resetGeneration: result.reset_generation ?? store.resetGeneration,
-          },
-          userId,
-        );
-        saveQueue(
-          userId,
-          dropPreResetOps(
-            loadQueue(userId),
-            result.reset_at,
-            result.reset_generation,
-          ),
-        );
-      }
+      // RC-34A: consume reset_generation/reset_at and, when present,
+      // current_generation/current_reset_at defensively — max/latest
+      // wins, an older ack never regresses known state.
+      const before = loadStore(userId);
+      const acked = applyResetAck(
+        { resetGeneration: before.resetGeneration, resetAt: before.resetAt },
+        data,
+      );
+      const resetAt = acked.resetAt ?? p.resetAt;
+      saveStore(
+        {
+          ...emptyStore(),
+          profile: before.profile,
+          resetAt,
+          resetGeneration: acked.resetGeneration,
+        },
+        userId,
+      );
+      saveQueue(
+        userId,
+        dropPreResetOps(loadQueue(userId), resetAt, acked.resetGeneration),
+      );
+      emitSync();
+      // Pull the reseeded canonical defaults. If this flush is part of
+      // a merge, single-flight returns that merge, which pulls anyway.
+      void mergeOnSignIn(userId);
       return;
     }
   }
@@ -602,10 +657,16 @@ export function pushEntry(
   });
 }
 
-/** Account reset (RC-34): cross-device, via durable queue + server RPC. */
-export function pushReset(resetAt: string) {
-  if (!neon || !currentUserId) return;
-  enqueue(currentUserId, {
+/**
+ * Account reset (RC-34/34B): cross-device, via durable queue + server
+ * RPC. Enqueueing flushes immediately, so an online reset executes
+ * right away; offline it stays queued (namespace intact, mutations
+ * paused) until reconnect. Returns false if one is already pending —
+ * the original resetId is kept for idempotent retry.
+ */
+export function pushReset(resetAt: string): boolean {
+  if (!neon || !currentUserId) return false;
+  return enqueue(currentUserId, {
     kind: "reset",
     payload: { resetId: opId(), resetAt },
     clientUpdatedAt: resetAt,
@@ -701,6 +762,13 @@ async function mergeOnce(
     // Flush pending mutations first so the pull sees our latest writes.
     await flushQueue(userId);
     if (stale()) return true;
+    // RC-34B: reset still pending (e.g. offline) — do not pull, push
+    // or merge intervening state. Local namespace stays intact and
+    // mutations stay paused until the reset acks, then we pull fresh.
+    if (hasPendingReset(loadQueue(userId).ops, userId)) {
+      emitSync();
+      return true;
+    }
 
     const guest = loadStore(null);
     const accountSnapshot = loadStore(userId);
@@ -781,36 +849,47 @@ async function mergeOnce(
     // RC-39/RI-11: paginate every pull so long histories cannot be
     // silently truncated by the Data API row cap.
     const client = neon;
-    const fetchAll = async (
+    const fetchAll = (
       table: string,
       columns: string,
-      orderBy: string,
-    ): Promise<{ data: unknown[]; error: { message: string } | null }> => {
-      const pageSize = 1000;
-      const all: unknown[] = [];
-      for (let from = 0; ; from += pageSize) {
-        const res = await client
-          .from(table)
-          .select(columns)
-          .order(orderBy, { ascending: true })
-          .range(from, from + pageSize - 1);
-        if (res.error) return { data: all, error: res.error };
-        const rows = (res.data ?? []) as unknown[];
-        all.push(...rows);
-        if (rows.length < pageSize) return { data: all, error: null };
-      }
-    };
+      keyOf: (row: Record<string, unknown>) => string,
+    ) =>
+      fetchAllPages<Record<string, unknown>>(
+        async (from, to) => {
+          // RC-39: unique deterministic ordering (PAGINATION_ORDERS),
+          // chained so page boundaries cannot repeat/skip rows.
+          let query = client.from(table).select(columns);
+          for (const column of PAGINATION_ORDERS[table] ?? ["id"]) {
+            query = query.order(column, { ascending: true });
+          }
+          const res = await query.range(from, to);
+          return {
+            data: (res.data ?? null) as Record<string, unknown>[] | null,
+            error: res.error,
+          };
+        },
+        { pageSize: 1000, keyOf },
+      );
     const [habitsRes, historyRes, entriesRes, profileRes, deletionsRes] =
       await Promise.all([
-        fetchAll("habits", "*", "id"),
-        fetchAll("habit_schedule_history", "*", "habit_id"),
+        fetchAll("habits", "*", (r) => String(r.id)),
+        fetchAll(
+          "habit_schedule_history",
+          "*",
+          (r) => `${String(r.habit_id)}:${String(r.effective_from)}`,
+        ),
         fetchAll(
           "habit_entries",
           "habit_id, habit_key, entry_date, completed, updated_at",
-          "entry_date",
+          (r) =>
+            `${String(r.entry_date)}:${String(r.habit_id ?? "")}:${String(r.habit_key ?? "")}`,
         ),
         neon.from("profiles").select("*").eq("user_id", userId),
-        fetchAll("habit_deletions", "habit_id, source_key, deleted_at", "habit_id"),
+        fetchAll(
+          "habit_deletions",
+          "habit_id, source_key, deleted_at",
+          (r) => String(r.habit_id),
+        ),
       ]);
     if (stale()) return true;
     for (const res of [habitsRes, historyRes, entriesRes, profileRes, deletionsRes]) {
@@ -831,12 +910,12 @@ async function mergeOnce(
         }
       | undefined;
     const cloudResetAt = profileRow?.reset_at ?? null;
-    const hasPendingReset = loadQueue(userId).ops.some(
+    const resetPending = loadQueue(userId).ops.some(
       (o) => o.kind === "reset",
     );
     if (
       cloudResetAt &&
-      !hasPendingReset &&
+      !resetPending &&
       (!local.resetAt || isNewer(cloudResetAt, local.resetAt))
     ) {
       saveQueue(
@@ -859,19 +938,29 @@ async function mergeOnce(
         settings: { weekStart: 1, dailyGoal: null, timezone: deviceTimezone() },
         settingsUpdatedAt: cloudResetAt,
         resetAt: cloudResetAt,
-        resetGeneration: profileRow?.reset_generation ?? local.resetGeneration,
+        // RC-34A: never regress, even if this profile read is stale.
+        resetGeneration: monotonicResetGeneration(
+          local.resetGeneration,
+          profileRow?.reset_generation,
+        ),
       };
     } else if (profileRow?.reset_generation) {
-      local = { ...local, resetGeneration: profileRow.reset_generation };
+      local = {
+        ...local,
+        resetGeneration: monotonicResetGeneration(
+          local.resetGeneration,
+          profileRow.reset_generation,
+        ),
+      };
     }
 
     const deletedIds = new Set(
-      ((deletionsRes.data ?? []) as Array<{ habit_id: string }>).map(
+      ((deletionsRes.data ?? []) as unknown as Array<{ habit_id: string }>).map(
         (d) => d.habit_id,
       ),
     );
-    const cloudHabits = ((habitsRes.data ?? []) as HabitRow[]).map((row) =>
-      rowToHabit(row, (historyRes.data ?? []) as HistoryRow[]),
+    const cloudHabits = ((habitsRes.data ?? []) as unknown as HabitRow[]).map((row) =>
+      rowToHabit(row, (historyRes.data ?? []) as unknown as HistoryRow[]),
     );
 
     // Tombstones: enqueue deletes; only clear after server ack (CB-05).
@@ -957,7 +1046,7 @@ async function mergeOnce(
     const remapped = remapDays(local, idMap);
     const allowedIds = new Set(finalHabits.map((h) => h.id));
     const cloudEntries: CloudEntry[] = (
-      (entriesRes.data ?? []) as Array<{
+      (entriesRes.data ?? []) as unknown as Array<{
         habit_id: string | null;
         habit_key: string | null;
         entry_date: string;
@@ -1002,7 +1091,10 @@ async function mergeOnce(
         completed: e.completed,
         // Generation, not lifted timestamps, authorizes import (RC-34).
         updated_at: e.updatedAt,
-        reset_generation: profileRow?.reset_generation ?? local.resetGeneration,
+        reset_generation: monotonicResetGeneration(
+          local.resetGeneration,
+          profileRow?.reset_generation,
+        ),
       }));
     if (rows.length > 0) {
       const { error } = await neon
@@ -1091,7 +1183,7 @@ async function mergeOnce(
 
 /** Explicit guest-import consent (RC-33): "Bring your habits with you?" */
 export async function importGuestData(): Promise<void> {
-  if (!currentUserId) return;
+  if (!currentUserId || isResetInProgress()) return;
   await mergeOnSignIn(currentUserId, { forceGuestImport: true });
 }
 
@@ -1114,7 +1206,7 @@ export function dismissGuestImport() {
 
 /** Retry overflow habits after pause/archive frees a slot (CB-06). */
 export function retryOverflow() {
-  if (!currentUserId) return;
+  if (!currentUserId || isResetInProgress()) return;
   const store = loadStore(currentUserId);
   if (store.overflowHabits.length === 0) return;
   void mergeOnSignIn(currentUserId);
@@ -1126,6 +1218,7 @@ export async function resolveMergeDecision(
   merge: boolean,
 ): Promise<void> {
   const userId = currentUserId;
+  if (isResetInProgress(userId)) return;
   const store = loadStore(userId);
   const decision = store.pendingMergeDecisions.find(
     (d) => d.localHabitId === localHabitId,

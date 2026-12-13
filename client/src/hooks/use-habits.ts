@@ -16,7 +16,10 @@ import {
 } from "@/lib/habits";
 import { dateKey } from "@/lib/dates";
 import {
+  RESET_IN_PROGRESS_MESSAGE,
+  SYNC_EVENT,
   currentSyncUser,
+  isResetInProgress,
   mergeOnSignIn,
   pendingSyncCount,
   pushDeleteHabit,
@@ -34,16 +37,32 @@ import { clearQueue } from "@/lib/sync-queue";
 /** React binding for the v2 localStorage store + Phase 1 habit CRUD. */
 export function useHabits() {
   const [store, setStore] = useState<Store>(() => loadStore());
+  // RC-34B: reset-in-progress pauses habit/entry/settings changes.
+  const [resetInProgress, setResetInProgress] = useState<boolean>(() =>
+    isResetInProgress(),
+  );
 
   useEffect(() => {
-    const refresh = () => setStore(loadStore());
+    const refresh = () => {
+      setStore(loadStore());
+      setResetInProgress(isResetInProgress());
+    };
     window.addEventListener(STORE_EVENT, refresh);
+    window.addEventListener(SYNC_EVENT, refresh);
     window.addEventListener("storage", refresh);
     return () => {
       window.removeEventListener(STORE_EVENT, refresh);
+      window.removeEventListener(SYNC_EVENT, refresh);
       window.removeEventListener("storage", refresh);
     };
   }, []);
+
+  /** Error message when a mutation must wait for the reset, else null. */
+  const resetBlock = useCallback(
+    (): string | null =>
+      isResetInProgress() ? RESET_IN_PROGRESS_MESSAGE : null,
+    [],
+  );
 
   const update = useCallback((mutate: (draft: Store) => Store) => {
     const next = mutate(loadStore());
@@ -54,6 +73,7 @@ export function useHabits() {
 
   const toggleHabit = useCallback(
     (habitId: string, key: string = dateKey(0)) => {
+      if (resetBlock()) return; // RC-34B: paused until reset finishes
       const current = loadStore();
       const nextValue = !current.days[key]?.[habitId];
       // RC-35: monotonic stamp — uncheck beats the check it undoes
@@ -73,7 +93,7 @@ export function useHabits() {
       });
       pushEntry(key, habitId, nextValue, stamp);
     },
-    [update],
+    [update, resetBlock],
   );
 
   const setProfile = useCallback(
@@ -109,21 +129,27 @@ export function useHabits() {
   }, []);
 
   /**
-   * RC-34: "Reset account history" — cross-device. Deletes account
-   * habit data everywhere via the server reset-generation RPC;
-   * pre-reset stale uploads from other devices are rejected.
-   * Guest: deletes guest + v1 data on this device only.
+   * RC-34/34B: "Reset account history" — cross-device. Online is
+   * preferred: enqueueing flushes immediately and the local namespace
+   * is replaced only when the server acks. Offline, the reset stays
+   * durably queued, the namespace is NOT cleared (offline changes are
+   * not discarded before the reset runs), and habit/entry/settings
+   * changes pause until it finishes. Guest: local delete only.
    */
-  const resetAccountHistory = useCallback(() => {
+  const resetAccountHistory = useCallback(():
+    | "online"
+    | "queued-offline"
+    | "already-pending"
+    | "guest" => {
     const userId = currentSyncUser();
     if (userId) {
+      if (isResetInProgress(userId)) return "already-pending";
       const resetAt = new Date().toISOString();
-      pushReset(resetAt);
-      clearStoreNamespace(userId);
-      const fresh = loadStore(userId);
-      saveStore({ ...fresh, resetAt }, userId);
-      setStore(loadStore(userId));
-      return;
+      if (!pushReset(resetAt)) return "already-pending";
+      setResetInProgress(true);
+      return typeof navigator !== "undefined" && !navigator.onLine
+        ? "queued-offline"
+        : "online";
     }
     clearStoreNamespace(null);
     try {
@@ -132,11 +158,14 @@ export function useHabits() {
       // ignore
     }
     setStore(loadStore(null));
+    return "guest";
   }, []);
 
   /** Returns an error message, or null on success. */
   const addHabit = useCallback(
     (habit: HabitDef): string | null => {
+      const blocked = resetBlock();
+      if (blocked) return blocked;
       const current = loadStore();
       if (isActive(habit) && !canAddActive(current)) {
         return `You already have ${MAX_ACTIVE_HABITS} active habits. Pause or archive one to add another.`;
@@ -157,24 +186,29 @@ export function useHabits() {
       pushHabit(withOrder, { allowSourceRecreate: true });
       return null;
     },
-    [update],
+    [update, resetBlock],
   );
 
   const updateHabit = useCallback(
-    (habit: HabitDef) => {
+    (habit: HabitDef): string | null => {
+      const blocked = resetBlock();
+      if (blocked) return blocked;
       const next = { ...habit, updatedAt: nextStamp(habit.updatedAt) };
       update((draft) => ({
         ...draft,
         habits: draft.habits.map((h) => (h.id === next.id ? next : h)),
       }));
       pushHabit(next);
+      return null;
     },
-    [update],
+    [update, resetBlock],
   );
 
   /** Pause / archive / restore (effective today; history preserved). */
   const setHabitState = useCallback(
     (habitId: string, state: HabitState): string | null => {
+      const blocked = resetBlock();
+      if (blocked) return blocked;
       const current = loadStore();
       const habit = current.habits.find((h) => h.id === habitId);
       if (!habit) return "Habit not found.";
@@ -195,12 +229,14 @@ export function useHabits() {
       if (state !== "active") retryOverflow();
       return null;
     },
-    [update],
+    [update, resetBlock],
   );
 
   /** Permanent delete — only from archived (enforced in UI + here). */
   const deleteHabit = useCallback(
     (habitId: string): string | null => {
+      const blocked = resetBlock();
+      if (blocked) return blocked;
       const current = loadStore();
       const habit = current.habits.find((h) => h.id === habitId);
       if (!habit) return "Habit not found.";
@@ -237,16 +273,19 @@ export function useHabits() {
       pushDeleteHabit(habitId);
       return null;
     },
-    [update],
+    [update, resetBlock],
   );
 
   const updateSettings = useCallback(
-    (settings: Settings) => {
+    (settings: Settings): string | null => {
+      const blocked = resetBlock();
+      if (blocked) return blocked;
       const stamp = nextStamp(loadStore().settingsUpdatedAt);
       update((draft) => ({ ...draft, settings, settingsUpdatedAt: stamp }));
       pushSettings(settings, stamp);
+      return null;
     },
-    [update],
+    [update, resetBlock],
   );
 
   const resolveDecision = useCallback(
@@ -259,6 +298,7 @@ export function useHabits() {
 
   return {
     store,
+    resetInProgress,
     toggleHabit,
     setProfile,
     clearProfile,

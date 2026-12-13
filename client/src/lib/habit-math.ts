@@ -354,12 +354,19 @@ export function goalPercent(
     : Math.round((numerator / denominator) * 100);
 }
 
-/** Effective daily goal: min(set goal, scheduled today); null = off (D6). */
+/**
+ * Effective daily goal (D6, RC-40): min(set goal, FIXED obligations
+ * today); null = off, and null on a flexible-only/rest day. Flexible
+ * weekly-target habits are judged by the week (RC-25) and must not
+ * inflate — or create — a daily goal cap.
+ */
 export function effectiveDailyGoal(store: Store, today: DateKey = todayKey()): number | null {
   if (store.settings.dailyGoal === null) return null;
-  const scheduled = scheduledHabitsOn(store.habits, today).length;
-  if (scheduled === 0) return null;
-  return Math.min(store.settings.dailyGoal, scheduled);
+  const fixed = scheduledHabitsOn(store.habits, today).filter(
+    (h) => !isFlexibleOn(h, today),
+  ).length;
+  if (fixed === 0) return null;
+  return Math.min(store.settings.dailyGoal, fixed);
 }
 
 /** Completion % over scheduled habit-days in [start, end]; null if none. */

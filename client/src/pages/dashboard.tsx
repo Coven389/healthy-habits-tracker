@@ -163,7 +163,7 @@ function ArticleOfTheDayCard() {
 }
 
 function SettingsCard() {
-  const { store, updateSettings } = useHabits();
+  const { store, updateSettings, resetInProgress } = useHabits();
   const { settings } = store;
   return (
     <Card className="mt-6">
@@ -178,6 +178,7 @@ function SettingsCard() {
         <label className="flex items-center gap-3 text-sm font-medium">
           Week starts on
           <select
+            disabled={resetInProgress}
             value={settings.weekStart}
             onChange={(e) =>
               updateSettings({ ...settings, weekStart: Number(e.target.value) })
@@ -205,6 +206,7 @@ function SettingsCard() {
           Daily goal
           {settings.dailyGoal !== null && (
             <Input
+              disabled={resetInProgress}
               type="number"
               min={1}
               max={20}
@@ -239,7 +241,7 @@ function SettingsCard() {
 }
 
 export default function Dashboard() {
-  const { store, clearDeviceCache, resetAccountHistory } = useHabits();
+  const { store, clearDeviceCache, resetAccountHistory, resetInProgress } = useHabits();
   const { account } = useAuth();
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [confirmingClearCache, setConfirmingClearCache] = useState(false);
@@ -390,19 +392,27 @@ export default function Dashboard() {
             <div className="flex flex-wrap items-center gap-3">
               <span className="text-sm">
                 {account
-                  ? "Reset account history on every device? All habits and check-ins in your account will be deleted. This cannot be undone."
+                  ? "Reset account history on every device? All habits and check-ins in your account will be deleted. This cannot be undone. Being online is best — offline, the reset waits safely and changes pause until it finishes."
                   : "Delete all guest habit history on this device?"}
               </span>
               <Button
                 variant="destructive"
                 onClick={() => {
-                  resetAccountHistory();
+                  const result = resetAccountHistory();
                   setConfirmingReset(false);
                   toast(
-                    "History cleared",
-                    account
-                      ? "Your account history is being reset everywhere; watch the sync status."
-                      : "Your guest habit history on this device was deleted.",
+                    result === "already-pending"
+                      ? "Reset already in progress"
+                      : result === "queued-offline"
+                        ? "Reset queued"
+                        : "History cleared",
+                    result === "already-pending"
+                      ? "Your account history is already being reset; changes are paused until it finishes."
+                      : result === "queued-offline"
+                        ? "You're offline, so the reset will run when you reconnect. Nothing was deleted yet, and changes are paused until it finishes."
+                        : account
+                          ? "Your account history is being reset everywhere; changes are paused until it finishes — watch the sync status."
+                          : "Your guest habit history on this device was deleted.",
                   );
                 }}
               >
@@ -419,8 +429,16 @@ export default function Dashboard() {
                   Clear this device's cache
                 </Button>
               )}
-              <Button variant="outline" onClick={() => setConfirmingReset(true)}>
-                {account ? "Reset account history" : "Delete guest history"}
+              <Button
+                variant="outline"
+                disabled={resetInProgress}
+                onClick={() => setConfirmingReset(true)}
+              >
+                {resetInProgress
+                  ? "Reset in progress…"
+                  : account
+                    ? "Reset account history"
+                    : "Delete guest history"}
               </Button>
             </div>
           )}

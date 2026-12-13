@@ -26,7 +26,7 @@ function HabitRow({
   scheduledToday: boolean;
   onEdit: (habit: HabitDef) => void;
 }) {
-  const { store, toggleHabit } = useHabits();
+  const { store, toggleHabit, resetInProgress } = useHabits();
   const today = dateKey(0);
   const done = Boolean(store.days[today]?.[habit.id]);
   const Icon = habitIcon(habit.icon);
@@ -50,7 +50,7 @@ function HabitRow({
         <Checkbox
           id={`habit-${habit.id}`}
           checked={done}
-          disabled={!scheduledToday}
+          disabled={!scheduledToday || resetInProgress}
           onCheckedChange={() => toggleHabit(habit.id)}
           className="h-7 w-7 shrink-0 rounded-lg border-2"
           data-testid={`checkbox-${habit.sourceKey ?? habit.id}`}
@@ -109,6 +109,7 @@ function HabitRow({
         variant="ghost"
         size="sm"
         className="min-h-11 min-w-11"
+        disabled={resetInProgress}
         onClick={() => onEdit(habit)}
         aria-label={`Edit ${habit.name}`}
         data-testid={`button-edit-${habit.sourceKey ?? habit.id}`}

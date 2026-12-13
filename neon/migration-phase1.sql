@@ -124,6 +124,19 @@ begin
              where d.user_id = new.user_id and d.habit_id = new.id) then
     raise exception 'habit_deleted' using errcode = 'check_violation';
   end if;
+  -- CB-05 regression fix: BEFORE INSERT triggers also fire for the
+  -- proposed row of INSERT ... ON CONFLICT DO UPDATE, which is how the
+  -- RPC edits an existing habit. If this exact identity (same id +
+  -- user + source_key) already exists in habits, this is an update of
+  -- a valid (possibly explicitly re-created / reset-reseeded) habit,
+  -- not a new identity: allow it without the re-creation flag. The
+  -- retained source-key marker still blocks any genuinely new UUID
+  -- for that source_key, and the old-UUID marker above is absolute.
+  if exists (select 1 from public.habits h
+             where h.id = new.id and h.user_id = new.user_id
+               and h.source_key is not distinct from new.source_key) then
+    return new;
+  end if;
   -- Source-key re-creation must be explicit (editor/article-add via RPC
   -- flag), never automatic via merge/seed/sync replay (CB-05/RC-27).
   if new.source_key is not null and exists (
@@ -369,9 +382,11 @@ begin
   where user_id = new.user_id and paused_at is null and archived_at is null;
   insert into public.habits
     (user_id, name, description, icon, color, category, source, source_key,
-     schedule_days, target_per_week, time_of_day, sort_order)
+     schedule_days, target_per_week, time_of_day, sort_order, reset_generation)
   select new.user_id, d.name, d.description, d.icon, d.color, d.category,
-         'default', d.source_key, '{0,1,2,3,4,5,6}', 7, d.time_of_day, d.sort_order
+         'default', d.source_key, '{0,1,2,3,4,5,6}', 7, d.time_of_day, d.sort_order,
+         coalesce((select p.reset_generation from public.profiles p
+                   where p.user_id = new.user_id), 0)
   from (values
     ('water','Drink water','Have a full glass of water to stay hydrated.','droplets','blue','Body','08:00'::time,0),
     ('move','Move your body','Walk, stretch, dance, or exercise for at least 20 minutes.','footprints','green','Body','09:00'::time,1),
@@ -584,9 +599,14 @@ create constraint trigger habit_history_continuity_history
 -- RC-34: account reset generation + pre-reset stale-upload guards.
 -- "Reset account history" is cross-device; "clear device cache" is
 -- client-local and never reaches the server. Guards reject habit /
--- entry / settings writes stamped at/before profiles.reset_at, so a
--- stale offline device cannot restore reset history. Explicit
--- guest-import/editor paths may set healthy_habits.allow_pre_reset.
+-- entry / settings writes whose declared reset_generation differs
+-- from the profile's current generation (device timestamps are never
+-- trusted), so a stale offline device cannot restore reset history.
+-- A legacy client that sends no generation defaults to 0 and is
+-- therefore rejected after any reset until it updates; that is
+-- intentional, since its writes cannot be distinguished from a
+-- pre-reset replay. Explicit guest-import/editor paths may set
+-- healthy_habits.allow_pre_reset.
 -- ---------------------------------------------------------------------------
 create or replace function public.account_reset_guard()
 returns trigger language plpgsql set search_path = '' as $$
@@ -643,6 +663,153 @@ drop trigger if exists profiles_reset_guard on public.profiles;
 create trigger profiles_reset_guard
   before update on public.profiles
   for each row execute function public.profiles_reset_guard();
+
+-- RC-34 profile insert bypass: profiles_reset_guard above only policed
+-- UPDATE. A client could INSERT a fresh profile carrying forged reset
+-- metadata, or DELETE its profile and re-INSERT at generation 0 so
+-- pre-reset stale uploads pass the generation guard again. Close both:
+--  * INSERT (client roles): reset metadata is server-owned. For a
+--    genuinely new profile it must be pristine (generation 0, no
+--    reset_at/last_reset_id, settings generation 0); explicit forged
+--    values are rejected. If account_resets already records resets for
+--    this user (e.g. an admin removed the profile row), the
+--    authoritative metadata is restored from the latest reset instead
+--    of regressing, and stale settings are neutralized to defaults
+--    unless they declare the current generation. A proposed row whose
+--    user_id already exists is the INSERT ... ON CONFLICT DO UPDATE
+--    settings/ensure-profile path: it passes through here and the
+--    UPDATE guard polices the actual update.
+--  * DELETE (client roles): refused outright (grant + policy also
+--    revoked below). No client flow deletes a profile; account
+--    deletion is an admin/auth-provider action under a non-client
+--    role, which this guard permits.
+-- Security INVOKER on purpose: the guard must see current_user =
+-- 'authenticated' (a definer function would see its owner instead).
+-- Its reads are own-row under RLS (profiles / account_resets
+-- select-own), which is exactly the row being inserted.
+create or replace function public.profiles_insert_guard()
+returns trigger language plpgsql set search_path = '' as $$
+declare
+  v_latest public.account_resets;
+begin
+  if current_user not in ('authenticated', 'anonymous') then
+    return new; -- migration / admin / security-definer RPC paths
+  end if;
+  if exists (select 1 from public.profiles p where p.user_id = new.user_id) then
+    return new; -- ON CONFLICT proposed row; UPDATE guard applies
+  end if;
+  select * into v_latest from public.account_resets
+  where user_id = new.user_id
+  order by reset_generation desc limit 1;
+  if found then
+    if coalesce(new.reset_generation, 0) not in (0, v_latest.reset_generation)
+       or (new.reset_at is not null
+           and new.reset_at is distinct from v_latest.reset_at)
+       or (new.last_reset_id is not null
+           and new.last_reset_id is distinct from v_latest.reset_id)
+       or coalesce(new.settings_reset_generation, 0)
+            not in (0, v_latest.reset_generation) then
+      raise exception 'account_reset metadata is server-owned'
+        using errcode = 'check_violation';
+    end if;
+    if coalesce(new.settings_reset_generation, 0) <> v_latest.reset_generation then
+      new.week_start := 1;
+      new.daily_goal := null;
+      new.timezone := null;
+    end if;
+    new.reset_generation := v_latest.reset_generation;
+    new.reset_at := v_latest.reset_at;
+    new.last_reset_id := v_latest.reset_id;
+    new.settings_reset_generation := v_latest.reset_generation;
+    return new;
+  end if;
+  if coalesce(new.reset_generation, 0) <> 0
+     or new.reset_at is not null
+     or new.last_reset_id is not null
+     or coalesce(new.settings_reset_generation, 0) <> 0 then
+    raise exception 'account_reset metadata is server-owned'
+      using errcode = 'check_violation';
+  end if;
+  return new;
+end $$;
+drop trigger if exists profiles_insert_guard on public.profiles;
+create trigger profiles_insert_guard
+  before insert on public.profiles
+  for each row execute function public.profiles_insert_guard();
+
+create or replace function public.profiles_delete_guard()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  if current_user in ('authenticated', 'anonymous') then
+    raise exception 'profile deletion is not permitted for client roles'
+      using errcode = 'insufficient_privilege';
+  end if;
+  return old;
+end $$;
+drop trigger if exists profiles_delete_guard on public.profiles;
+create trigger profiles_delete_guard
+  before delete on public.profiles
+  for each row execute function public.profiles_delete_guard();
+
+-- RC-34C concurrent reset vs writes: serialize on the per-user
+-- advisory lock the reset RPC already takes exclusively
+-- ('habits-max:<user>'). Statement-level triggers acquire it BEFORE
+-- any row lock, so lock ordering is consistent everywhere:
+--   * habits insert/update/delete: EXCLUSIVE (same key/mode the RPC,
+--     block-deleted and max-active triggers already use; re-entrant
+--     within a transaction that already holds it).
+--   * habit_entries insert/update, profiles update: SHARED. A writer
+--     either commits before the reset starts (reset then deletes /
+--     supersedes its rows) or waits for the reset and its row guard
+--     then reads the NEW generation and rejects stale writes. No
+--     write can slip a pre-reset row past a concurrent reset.
+--   * profiles insert: SHARED only when the profile already exists
+--     (settings/ensure upsert); first creation takes no shared lock,
+--     so the seed trigger's exclusive lock cannot deadlock against a
+--     concurrent creator waiting on the profile PK. Creation vs
+--     reset is serialized by the PK + profile row lock, and the
+--     insert guard restores authoritative reset metadata.
+-- Writers with no JWT claim (migration/admin) skip the lock; their
+-- row guards still apply. History writes need no lock: the composite
+-- FK key-share vs reset's habit delete already serializes them.
+create or replace function public.account_reset_statement_lock()
+returns trigger language plpgsql set search_path = '' as $$
+declare
+  v_user text := coalesce(
+    nullif(current_setting('request.jwt.claim.sub', true), ''),
+    nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub');
+begin
+  if v_user is null then
+    return null;
+  end if;
+  if tg_table_name = 'profiles' and tg_op = 'INSERT'
+     and not exists (select 1 from public.profiles p
+                     where p.user_id = v_user) then
+    return null;
+  end if;
+  if tg_argv[0] = 'exclusive' then
+    perform pg_advisory_xact_lock(hashtext('habits-max:' || v_user));
+  else
+    perform pg_advisory_xact_lock_shared(hashtext('habits-max:' || v_user));
+  end if;
+  return null;
+end $$;
+drop trigger if exists habits_reset_lock on public.habits;
+create trigger habits_reset_lock
+  before insert or update or delete on public.habits
+  for each statement execute function public.account_reset_statement_lock('exclusive');
+drop trigger if exists habit_entries_reset_lock on public.habit_entries;
+create trigger habit_entries_reset_lock
+  before insert or update on public.habit_entries
+  for each statement execute function public.account_reset_statement_lock('shared');
+drop trigger if exists profiles_reset_lock on public.profiles;
+create trigger profiles_reset_lock
+  before update on public.profiles
+  for each statement execute function public.account_reset_statement_lock('shared');
+drop trigger if exists profiles_reset_lock_insert on public.profiles;
+create trigger profiles_reset_lock_insert
+  before insert on public.profiles
+  for each statement execute function public.account_reset_statement_lock('shared');
 
 -- Seed defaults for one user (used by reset; trigger path unchanged).
 create or replace function public.seed_defaults_for_user(p_user text)
@@ -701,6 +868,9 @@ declare
     nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub');
   v_profile public.profiles;
   v_prior public.account_resets;
+  v_latest public.account_resets;
+  v_current_generation integer;
+  v_current_reset_at timestamptz;
   v_now timestamptz := now();
 begin
   if v_user is null or p_expected_user is distinct from v_user then
@@ -716,12 +886,53 @@ begin
   where user_id = v_user for update;
   select * into v_prior from public.account_resets
   where user_id = v_user and reset_id = p_reset_id;
-  if found then
-    return jsonb_build_object(
-      'reset_generation', v_prior.reset_generation,
-      'reset_at', v_prior.reset_at, 'already_applied', true);
+  -- RC-34A: the authoritative current generation is the max of the
+  -- profile row and the latest recorded reset (they can only diverge
+  -- if the profile row was removed/recreated outside the client
+  -- paths; account_resets is the durable record and never regresses).
+  select * into v_latest from public.account_resets
+  where user_id = v_user
+  order by reset_generation desc limit 1;
+  v_current_generation := greatest(
+    coalesce(v_profile.reset_generation, 0),
+    coalesce(v_latest.reset_generation, 0));
+  v_current_reset_at := case
+    when coalesce(v_latest.reset_generation, 0)
+         >= coalesce(v_profile.reset_generation, 0)
+    then v_latest.reset_at else v_profile.reset_at end;
+  if coalesce(v_profile.reset_generation, 0) <> v_current_generation then
+    -- Reconcile a recreated profile row up to the authoritative
+    -- generation before answering, so guards never see a regression.
+    perform set_config('healthy_habits.reset_rpc', '1', true);
+    update public.profiles set
+      reset_generation = v_current_generation,
+      settings_reset_generation = v_current_generation,
+      reset_at = v_current_reset_at,
+      last_reset_id = v_latest.reset_id
+    where user_id = v_user
+    returning * into v_profile;
+    update public.habits set reset_generation = v_current_generation
+    where user_id = v_user
+      and reset_generation is distinct from v_current_generation;
   end if;
-  if coalesce(p_expected_generation,-1) <> coalesce(v_profile.reset_generation,0) then
+  if v_prior.reset_id is not null then
+    -- Retry of an already-applied reset (possibly older than the
+    -- latest): no-op. The ack carries BOTH the historical result of
+    -- this reset id (applied_*) and the current authoritative
+    -- generation/reset_at; top-level reset_generation/reset_at are
+    -- the CURRENT values so a client adopting them never regresses
+    -- its stored generation (RC-34A).
+    return jsonb_build_object(
+      'reset_generation', v_current_generation,
+      'reset_at', v_current_reset_at,
+      'current_reset_generation', v_current_generation,
+      'current_reset_at', v_current_reset_at,
+      'applied_reset_generation', v_prior.reset_generation,
+      'applied_reset_at', v_prior.reset_at,
+      'reset_id', p_reset_id,
+      'already_applied', true);
+  end if;
+  if coalesce(p_expected_generation,-1) <> v_current_generation then
     raise exception 'account_reset generation mismatch'
       using errcode = 'check_violation';
   end if;
@@ -731,8 +942,8 @@ begin
   -- habit_deletions retained on purpose (CB-05 permanent UUID invalidity).
   update public.profiles set
     week_start = 1, daily_goal = null,
-    reset_generation = reset_generation + 1,
-    settings_reset_generation = reset_generation + 1,
+    reset_generation = v_current_generation + 1,
+    settings_reset_generation = v_current_generation + 1,
     reset_at = v_now, last_reset_id = p_reset_id,
     updated_at = v_now
   where user_id = v_user
@@ -742,10 +953,19 @@ begin
   perform public.seed_defaults_for_user(v_user);
   return jsonb_build_object(
     'reset_generation', v_profile.reset_generation,
-    'reset_at', v_profile.reset_at, 'already_applied', false);
+    'reset_at', v_profile.reset_at,
+    'current_reset_generation', v_profile.reset_generation,
+    'current_reset_at', v_profile.reset_at,
+    'applied_reset_generation', v_profile.reset_generation,
+    'applied_reset_at', v_profile.reset_at,
+    'reset_id', p_reset_id,
+    'already_applied', false);
 end $$;
 revoke all on function public.account_reset_guard() from public, anonymous, authenticated;
 revoke all on function public.profiles_reset_guard() from public, anonymous, authenticated;
+revoke all on function public.profiles_insert_guard() from public, anonymous, authenticated;
+revoke all on function public.profiles_delete_guard() from public, anonymous, authenticated;
+revoke all on function public.account_reset_statement_lock() from public, anonymous, authenticated;
 revoke all on function public.seed_defaults_for_user(text) from public, anonymous, authenticated;
 revoke all on function public.reset_account_history(text, text, integer) from public, anonymous;
 grant execute on function public.reset_account_history(text, text, integer) to authenticated;
@@ -756,14 +976,32 @@ grant execute on function public.reset_account_history(text, text, integer) to a
 -- ---------------------------------------------------------------------------
 grant select, insert, update, delete on public.habits to authenticated;
 grant select, insert, update, delete on public.habit_schedule_history to authenticated;
--- Deletion markers: clients read them (merge purge) and may clear their
--- own on explicit re-creation; inserts happen only via the definer trigger.
+grant select, insert, update, delete on public.habit_entries to authenticated;
+grant usage, select on sequence public.habit_entries_id_seq to authenticated;
+-- RC-34 grant audit (profiles): authenticated may SELECT, INSERT
+-- (legitimate first creation via ensure-profile / settings upsert,
+-- policed by profiles_insert_guard) and UPDATE settings/display name
+-- (policed by profiles_reset_guard). DELETE is revoked: no client
+-- flow deletes a profile, and delete+re-insert was a generation-reset
+-- bypass. The delete policy is dropped below and
+-- profiles_delete_guard refuses client deletes even if a later
+-- schema.sql re-run re-grants them (re-run this migration after any
+-- schema.sql re-run to restore this audit state).
+grant select, insert, update on public.profiles to authenticated;
+revoke delete on public.profiles from authenticated;
+-- Deletion markers / reset ledger: read-own only. Inserts happen only
+-- via definer trigger/RPC; no client insert/update/delete, so markers
+-- and reset history cannot be forged or erased (CB-05/RC-34).
 grant select on public.habit_deletions to authenticated;
+revoke insert, update, delete on public.habit_deletions from authenticated;
 grant select on public.account_resets to authenticated;
+revoke insert, update, delete on public.account_resets from authenticated;
 revoke all on public.account_resets from anonymous;
 revoke all on public.habits from anonymous;
 revoke all on public.habit_schedule_history from anonymous;
 revoke all on public.habit_deletions from anonymous;
+revoke all on public.profiles from anonymous;
+revoke all on public.habit_entries from anonymous;
 -- Trigger functions are not client-callable (RC-18).
 revoke all on function public.seed_default_habits() from public, anonymous, authenticated;
 revoke all on function public.habits_record_deletion() from public, anonymous, authenticated;
@@ -783,6 +1021,24 @@ alter table public.account_resets enable row level security;
 drop policy if exists "account_resets_select_own" on public.account_resets;
 create policy "account_resets_select_own" on public.account_resets
   for select to authenticated using ((select auth.user_id()) = user_id);
+
+-- Profiles policies (RC-34): own-row select/insert/update only. The
+-- legacy delete-own policy from schema.sql is dropped and NOT
+-- recreated; combined with the revoked DELETE grant and
+-- profiles_delete_guard, client profile deletion is closed.
+alter table public.profiles enable row level security;
+drop policy if exists "profiles_select_own" on public.profiles;
+drop policy if exists "profiles_insert_own" on public.profiles;
+drop policy if exists "profiles_update_own" on public.profiles;
+drop policy if exists "profiles_delete_own" on public.profiles;
+create policy "profiles_select_own" on public.profiles
+  for select to authenticated using ((select auth.user_id()) = user_id);
+create policy "profiles_insert_own" on public.profiles
+  for insert to authenticated with check ((select auth.user_id()) = user_id);
+create policy "profiles_update_own" on public.profiles
+  for update to authenticated
+  using ((select auth.user_id()) = user_id)
+  with check ((select auth.user_id()) = user_id);
 
 drop policy if exists "habit_deletions_select_own" on public.habit_deletions;
 drop policy if exists "habit_deletions_delete_own" on public.habit_deletions;

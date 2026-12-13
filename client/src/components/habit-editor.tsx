@@ -112,7 +112,11 @@ export function HabitEditor({ open, onOpenChange, habit, prefill }: HabitEditorP
         // Effective today; past history is never rewritten (CB-01).
         next = applyScheduleChange(next, { scheduleDays, targetPerWeek: target });
       }
-      updateHabit(next);
+      const err = updateHabit(next);
+      if (err) {
+        setError(err);
+        return;
+      }
       toast("Habit saved", `"${next.name}" was updated.`);
     } else {
       const created = makeHabit({
