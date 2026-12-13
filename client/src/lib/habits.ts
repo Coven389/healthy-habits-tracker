@@ -171,6 +171,21 @@ export interface Store {
   syncedHabitIds: string[];
   /** Guest store only: accounts this guest data already merged into. */
   mergedIntoUserIds: string[];
+  /** Per-entry mutation timestamps for LWW merge (RC-23). Parallel to days. */
+  entryUpdatedAt: Record<string, Record<string, string>>;
+  /** Settings mutation time for LWW vs cloud profile (RC-23/24). */
+  settingsUpdatedAt: string;
+  /** Account store: meaningful guest history exists on this device and
+   * importing it needs explicit consent (RC-33). */
+  pendingGuestImport: boolean;
+  /** Fingerprint of guest history the user chose to keep separate
+   * (RC-33); stored only in this account's namespace. If the guest
+   * history changes, consent is asked again. */
+  guestImportDeclinedFingerprint: string | null;
+  /** Last account reset time seen/applied (RC-32/34). */
+  resetAt: string | null;
+  /** Server reset generation last seen (RC-34). */
+  resetGeneration: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -204,7 +219,10 @@ function defaultHabit(
     timeOfDay,
     sortOrder,
     createdDate,
-    updatedAt: new Date().toISOString(),
+    // RC-26: pristine generated defaults carry an epoch stamp so they can
+    // never win last-write-wins over real cloud/guest definitions. Any
+    // real edit re-stamps updatedAt (applyScheduleChange / updateHabit).
+    updatedAt: "1970-01-01T00:00:00.000Z",
     history: [
       {
         effectiveFrom: createdDate,
@@ -251,6 +269,12 @@ export function emptyStore(): Store {
     tombstones: [],
     syncedHabitIds: [],
     mergedIntoUserIds: [],
+    entryUpdatedAt: {},
+    settingsUpdatedAt: "1970-01-01T00:00:00.000Z",
+    pendingGuestImport: false,
+    guestImportDeclinedFingerprint: null,
+    resetAt: null,
+    resetGeneration: 0,
   };
 }
 
@@ -314,6 +338,14 @@ function normalizeStore(parsed: Partial<Store>): Store | null {
     tombstones: parsed.tombstones ?? [],
     syncedHabitIds: parsed.syncedHabitIds ?? [],
     mergedIntoUserIds: parsed.mergedIntoUserIds ?? [],
+    entryUpdatedAt: parsed.entryUpdatedAt ?? {},
+    settingsUpdatedAt:
+      parsed.settingsUpdatedAt ?? "1970-01-01T00:00:00.000Z",
+    pendingGuestImport: parsed.pendingGuestImport ?? false,
+    guestImportDeclinedFingerprint:
+      parsed.guestImportDeclinedFingerprint ?? null,
+    resetAt: parsed.resetAt ?? null,
+    resetGeneration: parsed.resetGeneration ?? 0,
   };
 }
 
@@ -343,12 +375,28 @@ export function loadStore(userId: string | null = namespaceUserId): Store {
   return emptyStore();
 }
 
-export function saveStore(store: Store, userId: string | null = namespaceUserId) {
-  if (typeof window === "undefined") return;
+export function saveStore(
+  store: Store,
+  userId: string | null = namespaceUserId,
+): boolean {
+  if (typeof window === "undefined") return false;
+  let ok = true;
   try {
     window.localStorage.setItem(storageKey(userId), JSON.stringify(store));
   } catch {
-    // Storage full/blocked: in-memory state stays usable this session.
+    ok = false; // storage full/blocked; sync status surfaces this (RC-24)
+  }
+  window.dispatchEvent(new Event(STORE_EVENT));
+  return ok;
+}
+
+/** Remove a namespace entirely (signed-in reset / cache clear, RC-32). */
+export function clearStoreNamespace(userId: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(storageKey(userId));
+  } catch {
+    // ignore
   }
   window.dispatchEvent(new Event(STORE_EVENT));
 }

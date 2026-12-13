@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useHabits } from "@/hooks/use-habits";
 import { neon, neonConfigured, type AccountUser } from "@/lib/neon";
-import { ensureProfile, mergeOnSignIn, setSyncUser } from "@/lib/sync";
+import {
+  clearQueue,
+  ensureProfile,
+  getSyncStatus,
+  mergeOnSignIn,
+  pendingSyncCount,
+  setSyncUser,
+} from "@/lib/sync";
+import { clearStoreNamespace, loadStore } from "@/lib/habits";
 
 /**
  * Auth hook with two modes:
@@ -24,8 +32,12 @@ export function useAuth() {
 
   const adoptSession = useCallback(
     async (user: AccountUser | null) => {
-      setAccount(user);
+      // Namespace-first (CB-06): setSyncUser switches the store namespace
+      // immediately, so profile writes and pushes land in the account
+      // cache, never the guest cache. Merge is single-flight in sync.ts,
+      // so per-component useAuth instances cannot race it (CB-05).
       setSyncUser(user?.id ?? null);
+      setAccount(user);
       if (user && mergedFor.current !== user.id) {
         mergedFor.current = user.id;
         const firstName = user.name?.trim().split(/\s+/)[0];
@@ -285,6 +297,20 @@ export function useAuth() {
 
   const logout = useCallback(async () => {
     if (account && neon) {
+      // RC-36: never silently discard unsynced changes on sign-out.
+      // They stay queued on this device for the next sign-in; the user
+      // is told and can cancel.
+      const pending = pendingSyncCount(account.id);
+      if (
+        pending > 0 &&
+        !window.confirm(
+          `You have ${pending} unsynced change${pending === 1 ? "" : "s"}. ` +
+            "They will stay saved on this device and sync next time you " +
+            "sign in to this account. Sign out anyway?",
+        )
+      ) {
+        return;
+      }
       setIsLoggingOut(true);
       try {
         await neon.auth.signOut();
@@ -293,10 +319,19 @@ export function useAuth() {
       } finally {
         setIsLoggingOut(false);
       }
+      // CB-06: purge the account cache on sign-out when nothing is
+      // pending, so the next person on a shared device cannot see it.
+      // Pending sync/overflow/decisions keep the cache for next sign-in.
+      const accountStore = loadStore(account.id);
+      const clean =
+        getSyncStatus().pending === 0 &&
+        accountStore.overflowHabits.length === 0 &&
+        accountStore.pendingMergeDecisions.length === 0;
       await adoptSession(null);
-      // Fall through to guest mode: keep the local name/history so the
-      // tracker keeps working on this device. (Clearing the name too
-      // would send the user back to the landing page.)
+      if (clean) {
+        clearStoreNamespace(account.id);
+        clearQueue(account.id);
+      }
       return;
     }
     clearProfile();

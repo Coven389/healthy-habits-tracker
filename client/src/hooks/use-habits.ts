@@ -16,12 +16,20 @@ import {
 } from "@/lib/habits";
 import { dateKey } from "@/lib/dates";
 import {
+  currentSyncUser,
+  mergeOnSignIn,
+  pendingSyncCount,
   pushDeleteHabit,
   pushEntry,
   pushHabit,
+  pushReset,
   pushSettings,
   resolveMergeDecision,
+  retryOverflow,
 } from "@/lib/sync";
+import { clearStoreNamespace } from "@/lib/habits";
+import { nextStamp } from "@/lib/merge";
+import { clearQueue } from "@/lib/sync-queue";
 
 /** React binding for the v2 localStorage store + Phase 1 habit CRUD. */
 export function useHabits() {
@@ -46,13 +54,24 @@ export function useHabits() {
 
   const toggleHabit = useCallback(
     (habitId: string, key: string = dateKey(0)) => {
-      const nextValue = !loadStore().days[key]?.[habitId];
+      const current = loadStore();
+      const nextValue = !current.days[key]?.[habitId];
+      // RC-35: monotonic stamp — uncheck beats the check it undoes
+      // even if the device clock moved backwards.
+      const stamp = nextStamp(current.entryUpdatedAt[key]?.[habitId]);
       update((draft) => {
         const day = { ...(draft.days[key] ?? {}) };
         day[habitId] = nextValue;
-        return { ...draft, days: { ...draft.days, [key]: day } };
+        return {
+          ...draft,
+          days: { ...draft.days, [key]: day },
+          entryUpdatedAt: {
+            ...draft.entryUpdatedAt,
+            [key]: { ...(draft.entryUpdatedAt[key] ?? {}), [habitId]: stamp },
+          },
+        };
       });
-      pushEntry(key, habitId, nextValue);
+      pushEntry(key, habitId, nextValue, stamp);
     },
     [update],
   );
@@ -68,15 +87,52 @@ export function useHabits() {
     update((draft) => ({ ...draft, profile: null }));
   }, [update]);
 
-  const resetAllData = useCallback(() => {
-    update((draft) => ({
-      ...draft,
-      habits: defaultHabits(),
-      days: {},
-      overflowHabits: [],
-      pendingMergeDecisions: [],
-    }));
-  }, [update]);
+  /**
+   * RC-34: "Clear this device's cache" — removes ONLY this device's
+   * local copy. Account data in the cloud is untouched and downloads
+   * again. Refuses while unsynced changes are queued, so clearing can
+   * never silently discard them (RC-36). Returns an error or null.
+   */
+  const clearDeviceCache = useCallback((): string | null => {
+    const userId = currentSyncUser();
+    if (!userId) {
+      return "Guest history lives only on this device — use delete guest history instead.";
+    }
+    if (pendingSyncCount(userId) > 0) {
+      return "You have unsynced changes. Let sync finish (check the sync status), then clear the cache.";
+    }
+    clearStoreNamespace(userId);
+    clearQueue(userId);
+    setStore(loadStore(userId));
+    void mergeOnSignIn(userId); // re-download account data
+    return null;
+  }, []);
+
+  /**
+   * RC-34: "Reset account history" — cross-device. Deletes account
+   * habit data everywhere via the server reset-generation RPC;
+   * pre-reset stale uploads from other devices are rejected.
+   * Guest: deletes guest + v1 data on this device only.
+   */
+  const resetAccountHistory = useCallback(() => {
+    const userId = currentSyncUser();
+    if (userId) {
+      const resetAt = new Date().toISOString();
+      pushReset(resetAt);
+      clearStoreNamespace(userId);
+      const fresh = loadStore(userId);
+      saveStore({ ...fresh, resetAt }, userId);
+      setStore(loadStore(userId));
+      return;
+    }
+    clearStoreNamespace(null);
+    try {
+      window.localStorage.removeItem("healthy-habits-tracker:v1");
+    } catch {
+      // ignore
+    }
+    setStore(loadStore(null));
+  }, []);
 
   /** Returns an error message, or null on success. */
   const addHabit = useCallback(
@@ -97,7 +153,8 @@ export function useHabits() {
           Math.max(0, ...current.habits.map((h) => h.sortOrder)) + 1,
       };
       update((draft) => ({ ...draft, habits: [...draft.habits, withOrder] }));
-      pushHabit(withOrder);
+      // Explicit add (editor/article) may re-create a deleted source_key.
+      pushHabit(withOrder, { allowSourceRecreate: true });
       return null;
     },
     [update],
@@ -105,7 +162,7 @@ export function useHabits() {
 
   const updateHabit = useCallback(
     (habit: HabitDef) => {
-      const next = { ...habit, updatedAt: new Date().toISOString() };
+      const next = { ...habit, updatedAt: nextStamp(habit.updatedAt) };
       update((draft) => ({
         ...draft,
         habits: draft.habits.map((h) => (h.id === next.id ? next : h)),
@@ -135,6 +192,7 @@ export function useHabits() {
         overflowHabits: draft.overflowHabits.filter((h) => h.id !== habitId),
       }));
       pushHabit(next);
+      if (state !== "active") retryOverflow();
       return null;
     },
     [update],
@@ -151,17 +209,24 @@ export function useHabits() {
       }
       update((draft) => {
         const days = { ...draft.days };
+        const entryUpdatedAt = { ...draft.entryUpdatedAt };
         for (const [date, day] of Object.entries(days)) {
           if (habitId in day) {
             const next = { ...day };
             delete next[habitId];
             days[date] = next;
           }
+          if (entryUpdatedAt[date]?.[habitId]) {
+            const next = { ...entryUpdatedAt[date] };
+            delete next[habitId];
+            entryUpdatedAt[date] = next;
+          }
         }
         return {
           ...draft,
           habits: draft.habits.filter((h) => h.id !== habitId),
           days,
+          entryUpdatedAt,
           tombstones: [
             ...draft.tombstones,
             { habitId, deletedAt: new Date().toISOString() },
@@ -177,8 +242,9 @@ export function useHabits() {
 
   const updateSettings = useCallback(
     (settings: Settings) => {
-      update((draft) => ({ ...draft, settings }));
-      pushSettings(settings);
+      const stamp = nextStamp(loadStore().settingsUpdatedAt);
+      update((draft) => ({ ...draft, settings, settingsUpdatedAt: stamp }));
+      pushSettings(settings, stamp);
     },
     [update],
   );
@@ -196,7 +262,8 @@ export function useHabits() {
     toggleHabit,
     setProfile,
     clearProfile,
-    resetAllData,
+    clearDeviceCache,
+    resetAccountHistory,
     addHabit,
     updateHabit,
     setHabitState,

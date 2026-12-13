@@ -10,7 +10,7 @@ import { habitState } from "@/lib/habits";
 import {
   activityStreak,
   bestActivityStreak,
-  completionPercent,
+  goalPercent,
   dayStats,
   fullCompletionStreak,
   totalCheckIns,
@@ -28,6 +28,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { toast } from "@/hooks/use-toast";
+import { dismissGuestImport, importGuestData } from "@/lib/sync";
+import { SyncStatus } from "@/components/sync-status";
 
 function ConnectedAccountsCard() {
   const { account, listLinkedProviders, linkSocialAccount } = useAuth();
@@ -237,9 +239,10 @@ function SettingsCard() {
 }
 
 export default function Dashboard() {
-  const { store, resetAllData } = useHabits();
+  const { store, clearDeviceCache, resetAccountHistory } = useHabits();
   const { account } = useAuth();
   const [confirmingReset, setConfirmingReset] = useState(false);
+  const [confirmingClearCache, setConfirmingClearCache] = useState(false);
 
   const today = dateKey(0);
   const todayStats = dayStats(store.habits, store.days, today);
@@ -267,12 +270,41 @@ export default function Dashboard() {
     <div className="mx-auto w-full max-w-3xl px-4 py-6">
       <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
       <p className="mt-1 text-muted-foreground">
-        {summary.percent ?? 0}% of scheduled habits this week
+        {summary.percent === null
+          ? "No scheduled habits yet this week"
+          : `${summary.percent}% of scheduled habits this week`}
         {summary.delta !== null &&
           ` (${summary.delta >= 0 ? "+" : ""}${summary.delta} vs last week)`}{" "}
-        · {completionPercent(store.habits, store.days, addDays(today, -29), today) ?? 0}%
-        over the last 30 days · best streak {bestActivityStreak(store)} days.
+        {goalPercent(store.habits, store.days, addDays(today, -29), today, store.settings.weekStart) !== null &&
+          ` · ${goalPercent(store.habits, store.days, addDays(today, -29), today, store.settings.weekStart)}% over the last 30 days`} · best streak {bestActivityStreak(store)} days.
       </p>
+
+      {store.pendingGuestImport && (
+        <Card className="mt-6" role="dialog" aria-label="Bring your habits with you?">
+          <CardHeader>
+            <CardTitle className="text-base">Bring your habits with you?</CardTitle>
+            <CardDescription>
+              This device has guest habit history. Import it into this
+              account so it syncs everywhere, or keep it separate — it
+              stays as guest history on this device only. Nothing is
+              imported without your choice.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-3">
+            <Button
+              onClick={async () => {
+                await importGuestData();
+                toast("Guest history imported", "Your guest habits now sync with this account.");
+              }}
+            >
+              Import into my account
+            </Button>
+            <Button variant="outline" onClick={dismissGuestImport}>
+              Keep separate
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       <div className="mt-6 grid gap-4 sm:grid-cols-2">
         {stats.map((stat) => (
@@ -325,22 +357,53 @@ export default function Dashboard() {
           <CardTitle className="text-base">Your data</CardTitle>
           <CardDescription>
             {account
-              ? `Signed in as ${account.email} — your check-offs sync to your account and are also kept on this device. Resetting below clears this device's local copy.`
+              ? `Signed in as ${account.email} — your check-offs sync to your account and are also kept on this device. Clearing this device's cache removes only the local copy. Resetting account history deletes your habit data on every device.`
               : "You're in guest mode: everything is stored only in this browser on this device. Create an account to sync across devices — clearing browser site data will delete guest history."}
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          {confirmingReset ? (
+        <CardContent className="flex flex-col gap-4">
+          <SyncStatus />
+          {account && confirmingClearCache ? (
             <div className="flex flex-wrap items-center gap-3">
               <span className="text-sm">
-                Delete all habit history on this device?
+                Remove this device's local copy? Your account data stays
+                safe and downloads again.
+              </span>
+              <Button
+                onClick={() => {
+                  const error = clearDeviceCache();
+                  setConfirmingClearCache(false);
+                  toast(
+                    error ? "Cache not cleared" : "Device cache cleared",
+                    error ??
+                      "Only this device's copy was removed. Your account history is unchanged.",
+                  );
+                }}
+              >
+                Yes, clear this device
+              </Button>
+              <Button variant="outline" onClick={() => setConfirmingClearCache(false)}>
+                Keep it
+              </Button>
+            </div>
+          ) : confirmingReset ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm">
+                {account
+                  ? "Reset account history on every device? All habits and check-ins in your account will be deleted. This cannot be undone."
+                  : "Delete all guest habit history on this device?"}
               </span>
               <Button
                 variant="destructive"
                 onClick={() => {
-                  resetAllData();
+                  resetAccountHistory();
                   setConfirmingReset(false);
-                  toast("History cleared", "Your habit history on this device was deleted.");
+                  toast(
+                    "History cleared",
+                    account
+                      ? "Your account history is being reset everywhere; watch the sync status."
+                      : "Your guest habit history on this device was deleted.",
+                  );
                 }}
               >
                 Yes, delete it
@@ -350,9 +413,16 @@ export default function Dashboard() {
               </Button>
             </div>
           ) : (
-            <Button variant="outline" onClick={() => setConfirmingReset(true)}>
-              Reset habit history
-            </Button>
+            <div className="flex flex-wrap gap-3">
+              {account && (
+                <Button variant="outline" onClick={() => setConfirmingClearCache(true)}>
+                  Clear this device's cache
+                </Button>
+              )}
+              <Button variant="outline" onClick={() => setConfirmingReset(true)}>
+                {account ? "Reset account history" : "Delete guest history"}
+              </Button>
+            </div>
           )}
         </CardContent>
       </Card>

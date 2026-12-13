@@ -4,35 +4,118 @@ import {
   currentPeriod,
   isActive,
   loadStore,
-  normalizeName,
   saveStore,
   setStoreNamespace,
+  storeNamespace,
   type HabitDef,
   type SchedulePeriod,
   type Settings,
   type Store,
 } from "@/lib/habits";
 import { deviceTimezone } from "@/lib/dates";
-import { filterDeletedElsewhere, planMerge } from "@/lib/merge";
+import {
+  dedupeLocalHabits,
+  entryWins,
+  filterDeletedElsewhere,
+  guestFingerprint,
+  guestHasMeaningfulData,
+  isNewer,
+  mergeEntries,
+  planMerge,
+  purgeOrphanEntries,
+  type CloudEntry,
+} from "@/lib/merge";
+import {
+  clearQueue,
+  deriveStatus,
+  dropPreResetOps,
+  enqueueOp,
+  loadQueue,
+  opsForUser,
+  orderedOps,
+  saveQueue,
+  type SyncOp,
+  type SyncStatus,
+} from "@/lib/sync-queue";
 
 /**
- * Sync layer: localStorage (guest + per-account namespaces, RC-07) <-> Neon.
- * - UI never waits on network; toggles/CRUD write through fire-and-forget.
- * - Sign-in merge: sourceKey matches merge automatically; ambiguous
- *   name-only custom matches ask the user (RC-06); max-20 overflow is kept
- *   durably and retried; entries OR-merge (completed=true wins).
- * - Habit definitions: last-write-wins by updatedAt; tombstones propagate
- *   permanent deletions; synced-but-absent habits were deleted elsewhere.
- * - Entries dual-write habit_key for default habits (old-client compat).
+ * Sync layer: localStorage (guest + per-account namespaces) <-> Neon.
+ *
+ * Corrective design (CB-05/06, RC-23/24/26/30/32):
+ * - One authoritative session: setSyncUser switches namespace FIRST and
+ *   bumps a generation counter; merges/pushes capture the generation and
+ *   abort if the session changed underneath them.
+ * - Merge is single-flight per account (useAuth is instantiated per
+ *   component; concurrent callers share one merge).
+ * - Every mutation goes through a durable per-account queue (persisted
+ *   before network, coalesced, dependency-ordered, ack-only removal,
+ *   visible status) — no fire-and-forget.
+ * - Entries merge last-write-wins by mutation timestamp (uncheck works);
+ *   server trigger enforces the same rule against stale replays.
+ * - Server deletion markers purge local copies and reject stale upserts.
+ * - Guest history imports only with explicit consent (RC-33), into one
+ *   account at a time; queue ops are owner-bound (RC-36) and pre-reset
+ *   stale uploads are dropped/rejected (RC-34).
  */
 
-let currentUserId: string | null = null;
+export const SYNC_EVENT = "healthy-habits-tracker:sync-changed";
 
-export function setSyncUser(userId: string | null) {
-  currentUserId = userId;
-  if (!userId) setStoreNamespace(null); // sign-out returns to guest cache
+let currentUserId: string | null = null;
+let generation = 0;
+let onlineListenerBound = false;
+
+export function syncGeneration(): number {
+  return generation;
+}
+export function currentSyncUser(): string | null {
+  return currentUserId;
 }
 
+function emitSync() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(SYNC_EVENT));
+  }
+}
+
+export function setSyncUser(userId: string | null) {
+  if (currentUserId === userId) return;
+  currentUserId = userId;
+  generation += 1;
+  // Namespace-first (CB-06): UI reads/writes the right cache immediately,
+  // before any merge network round-trip.
+  setStoreNamespace(userId);
+  if (userId) {
+    bindOnlineListener();
+    void flushQueue(userId);
+  }
+  emitSync();
+}
+
+function bindOnlineListener() {
+  if (onlineListenerBound || typeof window === "undefined") return;
+  onlineListenerBound = true;
+  window.addEventListener("online", () => {
+    if (currentUserId) void flushQueue(currentUserId);
+    emitSync();
+  });
+  window.addEventListener("offline", emitSync);
+}
+
+export function getSyncStatus(): SyncStatus {
+  if (!currentUserId) {
+    return { state: "synced", pending: 0, lastSyncedAt: null };
+  }
+  const online = typeof navigator === "undefined" ? true : navigator.onLine;
+  return deriveStatus(loadQueue(currentUserId), online);
+}
+
+export function retrySync() {
+  if (currentUserId) void flushQueue(currentUserId);
+}
+
+// ---------------------------------------------------------------------------
+// Row mapping
+// ---------------------------------------------------------------------------
 interface HabitRow {
   id: string;
   user_id: string;
@@ -122,8 +205,13 @@ function rowToHabit(row: HabitRow, history: HistoryRow[]): HabitDef {
   };
 }
 
-async function pushHabitRows(habit: HabitDef, userId: string): Promise<void> {
-  if (!neon) return;
+async function pushHabitRows(
+  habit: HabitDef,
+  userId: string,
+  allowSourceRecreate = false,
+  allowPreReset = false,
+): Promise<string> {
+  if (!neon) return habit.id;
   const historyRows: HistoryRow[] = habit.history.map((p) => ({
     user_id: userId,
     habit_id: habit.id,
@@ -133,277 +221,805 @@ async function pushHabitRows(habit: HabitDef, userId: string): Promise<void> {
     target_per_week: p.targetPerWeek,
     state: p.state,
   }));
-  // RC-17: single RPC = one Postgres transaction for habit + history.
-  const { error } = await neon.rpc("upsert_habit_with_history", {
+  const { data, error } = await neon.rpc("upsert_habit_with_history", {
     p_habit: habitToRow(habit, userId),
     p_history: historyRows,
+    p_allow_source_recreate: allowSourceRecreate,
+    p_allow_pre_reset: allowPreReset,
   });
   if (error) throw new Error(error.message);
+  return (data as string) ?? habit.id;
 }
 
-/** Fire-and-forget habit create/update while signed in. */
-export function pushHabit(habit: HabitDef) {
-  if (!neon || !currentUserId) return;
-  const userId = currentUserId;
-  void pushHabitRows(habit, userId).catch((err) =>
-    console.warn("Neon sync (habit) failed:", err),
+/** Remap a local habit id to the server-canonical id (RC-27). */
+function remapLocalHabitId(userId: string, fromId: string, toId: string) {
+  if (fromId === toId) return;
+  const store = loadStore(userId);
+  const remapped = remapDays(store, new Map([[fromId, toId]]));
+  saveStore(
+    {
+      ...store,
+      habits: store.habits.map((h) => (h.id === fromId ? { ...h, id: toId } : h)),
+      days: remapped.days,
+      entryUpdatedAt: remapped.entryUpdatedAt,
+      syncedHabitIds: Array.from(
+        new Set(store.syncedHabitIds.map((id) => (id === fromId ? toId : id))),
+      ),
+    },
+    userId,
   );
 }
 
+const isUuid = (id: string) => /^[0-9a-f-]{36}$/i.test(id);
+const nowIso = () => new Date().toISOString();
+const opId = () =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `op-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+// ---------------------------------------------------------------------------
+// Durable queue (RC-24)
+// ---------------------------------------------------------------------------
+function enqueue(userId: string, op: Omit<SyncOp, "id" | "userId" | "enqueuedAt" | "attempts" | "lastError">) {
+  const queue = loadQueue(userId);
+  const next = enqueueOp(queue, {
+    ...op,
+    id: opId(),
+    userId,
+    enqueuedAt: nowIso(),
+    attempts: 0,
+    lastError: null,
+  });
+  saveQueue(userId, next);
+  emitSync();
+  void flushQueue(userId);
+}
+
+async function executeOp(userId: string, op: SyncOp): Promise<void> {
+  if (!neon) return;
+  switch (op.kind) {
+    case "habit": {
+      const { habit, allowSourceRecreate } = op.payload as {
+        habit: HabitDef;
+        allowSourceRecreate?: boolean;
+      };
+      const canonical = await pushHabitRows(
+        habit,
+        userId,
+        allowSourceRecreate ?? false,
+      );
+      remapLocalHabitId(userId, habit.id, canonical);
+      return;
+    }
+    case "deleteHabit": {
+      const { error } = await neon
+        .from("habits")
+        .delete()
+        .eq("id", op.habitId)
+        .eq("user_id", userId);
+      if (error) throw new Error(error.message);
+      return;
+    }
+    case "entry": {
+      const p = op.payload as {
+        entryDate: string;
+        habitId: string;
+        completed: boolean;
+        updatedAt: string;
+        sourceKey: string | null;
+      };
+      const { error } = await neon.from("habit_entries").upsert(
+        {
+          user_id: userId,
+          habit_id: p.habitId,
+          habit_key: p.sourceKey,
+          entry_date: p.entryDate,
+          completed: p.completed,
+          updated_at: p.updatedAt,
+        },
+        { onConflict: "user_id,habit_id,entry_date" },
+      );
+      if (error) throw new Error(error.message);
+      return;
+    }
+    case "settings": {
+      const p = op.payload as { settings: Settings; updatedAt: string };
+      const { error } = await neon.from("profiles").upsert(
+        {
+          user_id: userId,
+          week_start: p.settings.weekStart,
+          daily_goal: p.settings.dailyGoal,
+          timezone: p.settings.timezone ?? deviceTimezone(),
+          updated_at: p.updatedAt,
+        },
+        { onConflict: "user_id" },
+      );
+      if (error) throw new Error(error.message);
+      return;
+    }
+    case "reset": {
+      // RC-34: server-side reset generation. The RPC deletes account
+      // habit data, bumps profiles.reset_generation, stamps reset_at,
+      // and reseeds defaults atomically; guards then reject pre-reset
+      // stale uploads from other devices. Idempotent per resetId, so a
+      // retry after a lost ack never deletes post-reset data.
+      const p = op.payload as { resetId: string; resetAt: string };
+      const { data, error } = await neon.rpc("reset_account_history", {
+        p_reset_id: p.resetId,
+      });
+      if (error) throw new Error(error.message);
+      const result = data as {
+        reset_generation?: number;
+        reset_at?: string;
+      } | null;
+      if (result?.reset_at) {
+        const store = loadStore(userId);
+        saveStore(
+          {
+            ...store,
+            resetAt: result.reset_at,
+            resetGeneration: result.reset_generation ?? store.resetGeneration,
+          },
+          userId,
+        );
+        saveQueue(userId, dropPreResetOps(loadQueue(userId), result.reset_at));
+      }
+      return;
+    }
+  }
+}
+
+/** Remove a locally-held habit the server says was deleted (CB-05/RC-30). */
+function purgeLocalHabit(userId: string, habitId: string) {
+  const store = loadStore(userId);
+  if (!store.habits.some((h) => h.id === habitId)) return;
+  const allowed = new Set(
+    store.habits.filter((h) => h.id !== habitId).map((h) => h.id),
+  );
+  const purged = purgeOrphanEntries(store.days, store.entryUpdatedAt, allowed);
+  saveStore(
+    {
+      ...store,
+      habits: store.habits.filter((h) => h.id !== habitId),
+      days: purged.days,
+      entryUpdatedAt: purged.entryUpdatedAt,
+      syncedHabitIds: store.syncedHabitIds.filter((id) => id !== habitId),
+      overflowHabits: store.overflowHabits.filter((h) => h.id !== habitId),
+    },
+    userId,
+  );
+}
+
+const flushing = new Map<string, Promise<void>>();
+const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export function flushQueue(userId: string): Promise<void> {
+  const existing = flushing.get(userId);
+  if (existing) return existing;
+  const run = (async () => {
+    if (!neon) return;
+    for (;;) {
+      if (currentUserId !== userId) return; // session moved on
+      const queue = loadQueue(userId);
+      // RC-36: only this account's ops may execute under its session.
+      const [op] = orderedOps(opsForUser(queue.ops, userId));
+      if (!op) return;
+      try {
+        await executeOp(userId, op);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (currentUserId !== userId) return; // retry next sign-in (RC-36)
+        if (message.includes("account_reset") && op.kind === "entry") {
+          // Pre-reset stale check-in: drop the op, keep the habit.
+          const q = loadQueue(userId);
+          saveQueue(userId, {
+            ...q,
+            ops: q.ops.filter((o) => o.id !== op.id),
+            lastSyncedAt: nowIso(),
+          });
+          emitSync();
+          continue;
+        }
+        if (
+          (message.includes("habit_deleted") ||
+            message.includes("account_reset")) &&
+          op.habitId
+        ) {
+          // Server deletion marker wins: purge locally, ack the op.
+          purgeLocalHabit(userId, op.habitId);
+          const q = loadQueue(userId);
+          saveQueue(userId, {
+            ...q,
+            ops: q.ops.filter((o) => o.id !== op.id),
+            lastSyncedAt: nowIso(),
+          });
+          emitSync();
+          continue;
+        }
+        const q = loadQueue(userId);
+        saveQueue(userId, {
+          ...q,
+          lastError: message,
+          ops: q.ops.map((o) =>
+            o.id === op.id
+              ? { ...o, attempts: o.attempts + 1, lastError: message }
+              : o,
+          ),
+        });
+        emitSync();
+        const delay = Math.min(60_000, 5_000 * (op.attempts + 1));
+        const old = retryTimers.get(userId);
+        if (old) clearTimeout(old);
+        retryTimers.set(
+          userId,
+          setTimeout(() => void flushQueue(userId), delay),
+        );
+        return;
+      }
+      // Session switched mid-flight: keep the op for an idempotent
+      // retry at next sign-in rather than acking under the wrong
+      // account (RC-36).
+      if (currentUserId !== userId) return;
+      // Ack only if the op was not coalesced into a newer payload in flight.
+      const q = loadQueue(userId);
+      const current = q.ops.find((o) => o.id === op.id);
+      saveQueue(userId, {
+        ...q,
+        lastError: null,
+        lastSyncedAt: nowIso(),
+        ops: current ? q.ops.filter((o) => o.id !== op.id) : q.ops,
+      });
+      emitSync();
+    }
+  })();
+  flushing.set(userId, run);
+  void run.finally(() => flushing.delete(userId));
+  return run;
+}
+
+// ---------------------------------------------------------------------------
+// Public push API (enqueue, never fire-and-forget)
+// ---------------------------------------------------------------------------
+export function pushHabit(
+  habit: HabitDef,
+  opts: { allowSourceRecreate?: boolean } = {},
+) {
+  if (!neon || !currentUserId || !isUuid(habit.id)) return;
+  enqueue(currentUserId, {
+    kind: "habit",
+    habitId: habit.id,
+    payload: { habit, allowSourceRecreate: opts.allowSourceRecreate ?? false },
+    clientUpdatedAt: habit.updatedAt,
+  });
+}
+
 export function pushDeleteHabit(habitId: string) {
-  if (!neon || !currentUserId) return;
-  void neon
-    .from("habits")
-    .delete()
-    .eq("id", habitId)
-    .then(({ error }) => {
-      if (error) console.warn("Neon sync (delete habit) failed:", error.message);
-    });
+  if (!neon || !currentUserId || !isUuid(habitId)) return;
+  enqueue(currentUserId, {
+    kind: "deleteHabit",
+    habitId,
+    payload: { habitId, deletedAt: nowIso() },
+    clientUpdatedAt: nowIso(),
+  });
 }
 
-export function pushSettings(settings: Settings) {
+export function pushSettings(settings: Settings, updatedAt: string = nowIso()) {
   if (!neon || !currentUserId) return;
-  void neon
-    .from("profiles")
-    .upsert(
-      {
-        user_id: currentUserId,
-        week_start: settings.weekStart,
-        daily_goal: settings.dailyGoal,
-        timezone: settings.timezone ?? deviceTimezone(),
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "user_id" },
-    )
-    .then(({ error }) => {
-      if (error) console.warn("Neon sync (settings) failed:", error.message);
-    });
+  enqueue(currentUserId, {
+    kind: "settings",
+    payload: { settings, updatedAt },
+    clientUpdatedAt: updatedAt,
+  });
 }
 
-/** Push one entry (dual-writes habit_key for defaults, CB-03). */
-export function pushEntry(entryDate: string, habitId: string, completed: boolean) {
+export function pushEntry(
+  entryDate: string,
+  habitId: string,
+  completed: boolean,
+  updatedAt: string = nowIso(),
+) {
+  if (!neon || !currentUserId || !isUuid(habitId)) return;
+  const habit = loadStore(currentUserId).habits.find((h) => h.id === habitId);
+  enqueue(currentUserId, {
+    kind: "entry",
+    habitId,
+    entryDate,
+    payload: {
+      entryDate,
+      habitId,
+      completed,
+      updatedAt,
+      sourceKey: habit?.source === "default" ? habit.sourceKey : null,
+    },
+    clientUpdatedAt: updatedAt,
+  });
+}
+
+/** Account reset (RC-34): cross-device, via durable queue + server RPC. */
+export function pushReset(resetAt: string) {
   if (!neon || !currentUserId) return;
-  const habit = loadStore().habits.find((h) => h.id === habitId);
-  // Guest-legacy default ids are not UUIDs; only push synced habits.
-  if (!habit || !/^[0-9a-f-]{36}$/i.test(habitId)) return;
-  void neon
-    .from("habit_entries")
-    .upsert(
-      {
-        user_id: currentUserId,
-        habit_id: habitId,
-        habit_key: habit.source === "default" ? habit.sourceKey : null,
-        entry_date: entryDate,
-        completed,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "user_id,habit_id,entry_date" },
-    )
-    .then(({ error }) => {
-      if (error) console.warn("Neon sync (push) failed:", error.message);
-    });
+  enqueue(currentUserId, {
+    kind: "reset",
+    payload: { resetId: opId(), resetAt },
+    clientUpdatedAt: resetAt,
+  });
+}
+
+/** Pending unsynced changes for an account (RC-36 sign-out warning). */
+export function pendingSyncCount(userId: string): number {
+  return opsForUser(loadQueue(userId).ops, userId).length;
 }
 
 export async function ensureProfile(userId: string, displayName: string) {
   if (!neon) return;
-  const { error } = await neon.from("profiles").upsert(
-    { user_id: userId, display_name: displayName, updated_at: new Date().toISOString() },
-    { onConflict: "user_id" },
-  );
+  // Insert-only: never bump profile updated_at (settings LWW uses it).
+  const { error } = await neon
+    .from("profiles")
+    .upsert(
+      { user_id: userId, display_name: displayName },
+      { onConflict: "user_id", ignoreDuplicates: true },
+    );
   if (error) console.warn("Neon sync (profile) failed:", error.message);
 }
 
-function remapDays(store: Store, idMap: Map<string, string>): Store["days"] {
+function remapDays(
+  store: Store,
+  idMap: Map<string, string>,
+): { days: Store["days"]; entryUpdatedAt: Store["entryUpdatedAt"] } {
   const days: Store["days"] = {};
+  const stamps: Store["entryUpdatedAt"] = {};
   for (const [date, day] of Object.entries(store.days)) {
-    const next: Record<string, boolean> = {};
     for (const [habitId, done] of Object.entries(day)) {
       const mapped = idMap.get(habitId) ?? habitId;
-      next[mapped] = Boolean(next[mapped] || done);
+      const stamp =
+        store.entryUpdatedAt[date]?.[habitId] ?? `${date}T12:00:00.000Z`;
+      const existingStamp = stamps[date]?.[mapped];
+      if (
+        !existingStamp ||
+        entryWins(
+          { completed: done, updatedAt: stamp },
+          { completed: days[date][mapped], updatedAt: existingStamp },
+        )
+      ) {
+        (days[date] ??= {})[mapped] = done;
+        (stamps[date] ??= {})[mapped] = stamp;
+      }
     }
-    days[date] = next;
   }
-  return days;
+  return { days, entryUpdatedAt: stamps };
 }
 
-/** Full merge on sign-in. See header for rules. */
-export async function mergeOnSignIn(userId: string): Promise<void> {
-  if (!neon) return;
+// RC-33: meaningful-guest detection + fingerprint live in merge.ts.
+
+// ---------------------------------------------------------------------------
+// Sign-in merge (single-flight, generation-guarded, rebased)
+// ---------------------------------------------------------------------------
+const mergeInFlight = new Map<string, Promise<void>>();
+
+export function mergeOnSignIn(
+  userId: string,
+  opts: { forceGuestImport?: boolean } = {},
+): Promise<void> {
+  const existing = mergeInFlight.get(userId);
+  if (existing && !opts.forceGuestImport) return existing;
+  const run = mergeWithRebase(userId, opts).finally(() => {
+    mergeInFlight.delete(userId);
+  });
+  mergeInFlight.set(userId, run);
+  return run;
+}
+
+async function mergeWithRebase(
+  userId: string,
+  opts: { forceGuestImport?: boolean },
+): Promise<void> {
+  const gen = generation;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const stable = await mergeOnce(userId, gen, opts);
+    if (stable || generation !== gen || currentUserId !== userId) return;
+    // Local edits landed during merge: re-run once against fresh snapshot
+    // so nothing is clobbered (CB-05).
+  }
+}
+
+/** Returns false when the account store changed mid-merge (rebase). */
+async function mergeOnce(
+  userId: string,
+  gen: number,
+  opts: { forceGuestImport?: boolean },
+): Promise<boolean> {
+  if (!neon) return true;
+  const stale = () => generation !== gen || currentUserId !== userId;
   try {
+    // Flush pending mutations first so the pull sees our latest writes.
+    await flushQueue(userId);
+    if (stale()) return true;
+
     const guest = loadStore(null);
-    const alreadyMerged = guest.mergedIntoUserIds.includes(userId);
-    const account = loadStore(userId);
-    // First merge for this account imports guest data; later sign-ins use
-    // the account cache only (guest data stays separate, RC-07).
-    const local: Store = alreadyMerged
-      ? account
-      : {
-          ...account,
-          habits: [...account.habits],
-          days: { ...account.days },
-          settings: account.habits.length > 7 ? account.settings : guest.settings,
-          profile: account.profile ?? guest.profile,
-        };
-    if (!alreadyMerged) {
-      for (const h of guest.habits) {
-        if (!local.habits.some((x) => x.id === h.id)) local.habits.push(h);
-      }
-      for (const [date, day] of Object.entries(guest.days)) {
-        local.days[date] = { ...(local.days[date] ?? {}), ...day };
-        for (const [id, done] of Object.entries(day)) {
-          if (done) local.days[date][id] = true;
+    const accountSnapshot = loadStore(userId);
+    const snapshotJson = JSON.stringify({
+      habits: accountSnapshot.habits,
+      days: accountSnapshot.days,
+    });
+
+    const importedHere = guest.mergedIntoUserIds.includes(userId);
+    // RC-33: meaningful guest history imports ONLY with explicit
+    // consent, including into the first account (shared-device safety).
+    // Pristine defaults never prompt. A "keep separate" decision is
+    // remembered for this exact guest history in this account only.
+    const meaningful = guestHasMeaningfulData(guest);
+    const fingerprint = meaningful ? guestFingerprint(guest) : null;
+    const declined =
+      fingerprint !== null &&
+      accountSnapshot.guestImportDeclinedFingerprint === fingerprint;
+    const doImport =
+      !importedHere && meaningful && Boolean(opts.forceGuestImport);
+    const pendingGuestImport =
+      !importedHere && meaningful && !declined && !doImport;
+
+    let local: Store = doImport
+      ? {
+          ...accountSnapshot,
+          habits: dedupeLocalHabits([
+            ...accountSnapshot.habits,
+            ...guest.habits,
+          ]),
+          days: { ...accountSnapshot.days },
+          entryUpdatedAt: { ...accountSnapshot.entryUpdatedAt },
+          profile: accountSnapshot.profile ?? guest.profile,
+          settings:
+            Date.parse(guest.settingsUpdatedAt) >
+            Date.parse(accountSnapshot.settingsUpdatedAt)
+              ? guest.settings
+              : accountSnapshot.settings,
+          settingsUpdatedAt:
+            Date.parse(guest.settingsUpdatedAt) >
+            Date.parse(accountSnapshot.settingsUpdatedAt)
+              ? guest.settingsUpdatedAt
+              : accountSnapshot.settingsUpdatedAt,
+          tombstones: [
+            ...accountSnapshot.tombstones,
+            ...guest.tombstones.filter((t) =>
+              accountSnapshot.syncedHabitIds.includes(t.habitId),
+            ),
+          ],
+        }
+      : { ...accountSnapshot };
+    if (doImport) {
+      const remapped = remapDays(
+        { ...guest, days: guest.days, entryUpdatedAt: guest.entryUpdatedAt },
+        new Map(),
+      );
+      for (const [date, day] of Object.entries(remapped.days)) {
+        for (const [habitId, done] of Object.entries(day)) {
+          const stamp = remapped.entryUpdatedAt[date][habitId];
+          const existingStamp = local.entryUpdatedAt[date]?.[habitId];
+          if (
+            !existingStamp ||
+            entryWins(
+              { completed: done, updatedAt: stamp },
+              {
+                completed: local.days[date]?.[habitId] ?? false,
+                updatedAt: existingStamp,
+              },
+            )
+          ) {
+            (local.days[date] ??= {})[habitId] = done;
+            (local.entryUpdatedAt[date] ??= {})[habitId] = stamp;
+          }
         }
       }
     }
 
-    const [habitsRes, historyRes, entriesRes, profileRes] = await Promise.all([
-      neon.from("habits").select("*"),
-      neon.from("habit_schedule_history").select("*"),
-      neon.from("habit_entries").select("habit_id, habit_key, entry_date, completed"),
-      neon.from("profiles").select("*").eq("user_id", userId),
-    ]);
-    for (const res of [habitsRes, historyRes, entriesRes, profileRes]) {
+    const [habitsRes, historyRes, entriesRes, profileRes, deletionsRes] =
+      await Promise.all([
+        neon.from("habits").select("*"),
+        neon.from("habit_schedule_history").select("*"),
+        neon
+          .from("habit_entries")
+          .select("habit_id, habit_key, entry_date, completed, updated_at"),
+        neon.from("profiles").select("*").eq("user_id", userId),
+        neon.from("habit_deletions").select("habit_id, source_key, deleted_at"),
+      ]);
+    if (stale()) return true;
+    for (const res of [habitsRes, historyRes, entriesRes, profileRes, deletionsRes]) {
       if (res.error) throw new Error(res.error.message);
     }
+    // RC-34: account was reset (maybe on another device) since this
+    // cache was written. Purge pre-reset local state and queued stale
+    // uploads; cloud rows below are post-reset truth. A pending reset
+    // op of our own means the reset has not executed yet — keep local.
+    const profileRow = (profileRes.data ?? [])[0] as
+      | {
+          week_start?: number;
+          daily_goal?: number | null;
+          timezone?: string | null;
+          updated_at?: string;
+          reset_generation?: number;
+          reset_at?: string | null;
+        }
+      | undefined;
+    const cloudResetAt = profileRow?.reset_at ?? null;
+    const hasPendingReset = loadQueue(userId).ops.some(
+      (o) => o.kind === "reset",
+    );
+    if (
+      cloudResetAt &&
+      !hasPendingReset &&
+      (!local.resetAt || isNewer(cloudResetAt, local.resetAt))
+    ) {
+      saveQueue(userId, dropPreResetOps(loadQueue(userId), cloudResetAt));
+      local = {
+        ...local,
+        habits: [],
+        days: {},
+        entryUpdatedAt: {},
+        overflowHabits: [],
+        pendingMergeDecisions: [],
+        tombstones: [],
+        syncedHabitIds: [],
+        settings: { weekStart: 1, dailyGoal: null, timezone: deviceTimezone() },
+        settingsUpdatedAt: cloudResetAt,
+        resetAt: cloudResetAt,
+        resetGeneration: profileRow?.reset_generation ?? local.resetGeneration,
+      };
+    } else if (profileRow?.reset_generation) {
+      local = { ...local, resetGeneration: profileRow.reset_generation };
+    }
+
+    const deletedIds = new Set(
+      ((deletionsRes.data ?? []) as Array<{ habit_id: string }>).map(
+        (d) => d.habit_id,
+      ),
+    );
     const cloudHabits = ((habitsRes.data ?? []) as HabitRow[]).map((row) =>
       rowToHabit(row, (historyRes.data ?? []) as HistoryRow[]),
     );
 
-    // Tombstones: propagate permanent deletions, then forget them.
+    // Tombstones: enqueue deletes; only clear after server ack (CB-05).
     for (const tomb of local.tombstones) {
-      await neon.from("habits").delete().eq("id", tomb.habitId);
+      if (isUuid(tomb.habitId) && !deletedIds.has(tomb.habitId)) {
+        enqueue(userId, {
+          kind: "deleteHabit",
+          habitId: tomb.habitId,
+          payload: { habitId: tomb.habitId, deletedAt: tomb.deletedAt },
+          clientUpdatedAt: tomb.deletedAt,
+        });
+      }
     }
-    const tombstoned = new Set(local.tombstones.map((t) => t.habitId));
-    const cloud = cloudHabits.filter((h) => !tombstoned.has(h.id));
-
-    const plan = planMerge(
-      filterDeletedElsewhere(
-        local.habits.filter((h) => !tombstoned.has(h.id)),
-        cloud,
-        local.syncedHabitIds,
-      ),
-      cloud,
+    await flushQueue(userId);
+    if (stale()) return true;
+    const pendingDeletes = new Set(
+      loadQueue(userId)
+        .ops.filter((o) => o.kind === "deleteHabit")
+        .map((o) => o.habitId),
     );
-    const idMap = new Map(plan.matched);
+    const remainingTombstones = local.tombstones.filter((t) =>
+      pendingDeletes.has(t.habitId),
+    );
+    const tombstoned = new Set(local.tombstones.map((t) => t.habitId));
+    const cloud = cloudHabits.filter(
+      (h) => !tombstoned.has(h.id) && !deletedIds.has(h.id),
+    );
 
-    // Create unmatched local habits in the cloud (client UUIDs preserved;
-    // legacy default ids get fresh UUIDs via sourceKey match above — if a
-    // default somehow isn't seeded, create with a new UUID and remap).
+    const localCandidates = filterDeletedElsewhere(
+      local.habits.filter((h) => !tombstoned.has(h.id) && !deletedIds.has(h.id)),
+      cloud,
+      local.syncedHabitIds,
+    );
+    const plan = planMerge(localCandidates, cloud);
+    const idMap = new Map(plan.matched);
+    // Guest legacy ids matched by sourceKey also remap their entries.
+    for (const habit of local.habits) {
+      if (idMap.has(habit.id)) continue;
+      const bySource = habit.sourceKey
+        ? cloud.find((c) => c.sourceKey === habit.sourceKey)
+        : undefined;
+      if (bySource) idMap.set(habit.id, bySource.id);
+    }
+
     const created: HabitDef[] = [];
     for (const habit of plan.create) {
-      const isUuid = /^[0-9a-f-]{36}$/i.test(habit.id);
-      const toCreate = isUuid
+      const toCreate = isUuid(habit.id)
         ? habit
         : { ...habit, id: crypto.randomUUID() };
-      await pushHabitRows(toCreate, userId);
-      idMap.set(habit.id, toCreate.id);
-      created.push(toCreate);
+      try {
+        const canonical = await pushHabitRows(toCreate, userId, false, doImport);
+        if (stale()) return true;
+        idMap.set(habit.id, canonical);
+        created.push({ ...toCreate, id: canonical });
+      } catch (err) {
+        // Deleted on another device: do not resurrect via merge (CB-05).
+        if (!(err instanceof Error) || !err.message.includes("habit_deleted")) {
+          throw err;
+        }
+      }
     }
 
-    // Definition LWW for matched habits.
     const finalHabits: HabitDef[] = [];
     for (const cloudHabit of cloud) {
-      const localMatch = local.habits.find(
+      const localMatch = localCandidates.find(
         (h) => idMap.get(h.id) === cloudHabit.id,
       );
-      if (localMatch && localMatch.updatedAt > cloudHabit.updatedAt) {
+      if (localMatch && isNewer(localMatch.updatedAt, cloudHabit.updatedAt)) {
         const winner = { ...localMatch, id: cloudHabit.id };
-        await pushHabitRows(winner, userId);
+        await pushHabitRows(winner, userId, false, doImport);
+        if (stale()) return true;
         finalHabits.push(winner);
       } else {
         finalHabits.push(cloudHabit);
       }
     }
     finalHabits.push(...created);
-    // Ambiguous + overflow habits stay local-only until resolved/retried.
-    const localOnly = [
-      ...plan.ambiguous.map((a) => a.local),
-      ...plan.overflow,
-    ];
+    const localOnly = [...plan.ambiguous.map((a) => a.local), ...plan.overflow];
     for (const h of localOnly) {
       if (!finalHabits.some((x) => x.id === h.id)) finalHabits.push(h);
     }
 
-    let days = remapDays(local, idMap);
+    const remapped = remapDays(local, idMap);
+    const allowedIds = new Set(finalHabits.map((h) => h.id));
+    const cloudEntries: CloudEntry[] = (
+      (entriesRes.data ?? []) as Array<{
+        habit_id: string | null;
+        habit_key: string | null;
+        entry_date: string;
+        completed: boolean;
+        updated_at: string;
+      }>
+    )
+      .map((row) => {
+        const habitId =
+          row.habit_id ??
+          cloud.find((h) => h.sourceKey === row.habit_key)?.id ??
+          null;
+        return habitId
+          ? {
+              habitId,
+              entryDate: row.entry_date,
+              completed: row.completed,
+              updatedAt: row.updated_at,
+            }
+          : null;
+      })
+      .filter((e): e is CloudEntry => e !== null && !deletedIds.has(e.habitId));
 
-    // Push completed entries up (OR rule), skipping local-only habits.
+    const entryMerge = mergeEntries(
+      remapped.days,
+      remapped.entryUpdatedAt,
+      cloudEntries,
+      allowedIds,
+    );
     const localOnlyIds = new Set(localOnly.map((h) => h.id));
     const habitById = new Map(finalHabits.map((h) => [h.id, h]));
-    const rows = [];
-    for (const [entryDate, day] of Object.entries(days)) {
-      for (const [habitId, done] of Object.entries(day)) {
-        if (!done || localOnlyIds.has(habitId)) continue;
-        const habit = habitById.get(habitId);
-        if (!habit || !/^[0-9a-f-]{36}$/i.test(habitId)) continue;
-        rows.push({
-          user_id: userId,
-          habit_id: habitId,
-          habit_key: habit.source === "default" ? habit.sourceKey : null,
-          entry_date: entryDate,
-          completed: true,
-        });
-      }
-    }
+    const rows = entryMerge.toPush
+      .filter((e) => !localOnlyIds.has(e.habitId) && isUuid(e.habitId))
+      .map((e) => ({
+        user_id: userId,
+        habit_id: e.habitId,
+        habit_key:
+          habitById.get(e.habitId)?.source === "default"
+            ? habitById.get(e.habitId)?.sourceKey ?? null
+            : null,
+        entry_date: e.entryDate,
+        completed: e.completed,
+        // Explicit import winners stamped before a reset are lifted
+        // just past the cutoff; merge already decided they win (RC-34).
+        updated_at:
+          cloudResetAt && Date.parse(e.updatedAt) <= Date.parse(cloudResetAt)
+            ? new Date(Date.parse(cloudResetAt) + 1).toISOString()
+            : e.updatedAt,
+      }));
     if (rows.length > 0) {
       const { error } = await neon
         .from("habit_entries")
         .upsert(rows, { onConflict: "user_id,habit_id,entry_date" });
       if (error) throw new Error(error.message);
+      if (stale()) return true;
     }
 
-    // Pull cloud entries down (OR merge).
-    for (const row of (entriesRes.data ?? []) as Array<{
-      habit_id: string;
-      entry_date: string;
-      completed: boolean;
-    }>) {
-      const day = { ...(days[row.entry_date] ?? {}) };
-      day[row.habit_id] = Boolean(day[row.habit_id] || row.completed);
-      days = { ...days, [row.entry_date]: day };
+    // Settings LWW (cloud profile updated_at vs local settings stamp).
+    const profile = profileRow;
+    let settings: Settings;
+    let settingsUpdatedAt: string;
+    if (
+      profile &&
+      !isNewer(local.settingsUpdatedAt, profile.updated_at ?? "1970-01-01")
+    ) {
+      settings = {
+        weekStart: profile.week_start ?? 1,
+        dailyGoal: profile.daily_goal ?? null,
+        timezone: profile.timezone ?? deviceTimezone(),
+      };
+      settingsUpdatedAt = profile.updated_at ?? local.settingsUpdatedAt;
+    } else {
+      settings = { ...local.settings, timezone: deviceTimezone() };
+      settingsUpdatedAt = local.settingsUpdatedAt;
+      if (currentUserId === userId) pushSettings(settings, settingsUpdatedAt);
     }
 
-    // Settings: cloud profile wins when present.
-    const profile = (profileRes.data ?? [])[0] as
-      | { week_start?: number; daily_goal?: number | null; timezone?: string | null }
-      | undefined;
-    const settings: Settings = profile
-      ? {
-          weekStart: profile.week_start ?? 1,
-          dailyGoal: profile.daily_goal ?? null,
-          timezone: profile.timezone ?? deviceTimezone(),
-        }
-      : { ...local.settings, timezone: deviceTimezone() };
-    if (!profile) pushSettings(settings);
+    // Rebase check: account cache changed while merging?
+    const nowSnapshot = loadStore(userId);
+    const changed =
+      JSON.stringify({ habits: nowSnapshot.habits, days: nowSnapshot.days }) !==
+      snapshotJson;
+    if (changed && storeNamespace() === userId) return false;
 
+    const purged = purgeOrphanEntries(
+      entryMerge.days,
+      entryMerge.entryUpdatedAt,
+      allowedIds,
+    );
     const merged: Store = {
       ...local,
       habits: finalHabits.sort((a, b) => a.sortOrder - b.sortOrder),
-      days,
+      days: purged.days,
+      entryUpdatedAt: purged.entryUpdatedAt,
       settings,
+      settingsUpdatedAt,
       overflowHabits: plan.overflow,
       pendingMergeDecisions: plan.ambiguous.map((a) => ({
         localHabitId: a.local.id,
         cloudHabitId: a.cloud.id,
         name: a.local.name,
       })),
-      tombstones: [],
+      tombstones: remainingTombstones,
       syncedHabitIds: finalHabits
         .filter((h) => !localOnlyIds.has(h.id))
         .map((h) => h.id),
+      pendingGuestImport,
     };
+    if (stale()) return true;
     saveStore(merged, userId);
-    if (!alreadyMerged) {
+    if (doImport) {
+      const guestNow = loadStore(null);
       saveStore(
-        { ...guest, mergedIntoUserIds: [...guest.mergedIntoUserIds, userId] },
+        {
+          ...guestNow,
+          mergedIntoUserIds: Array.from(
+            new Set([...guestNow.mergedIntoUserIds, userId]),
+          ),
+        },
         null,
       );
     }
-    setStoreNamespace(userId);
+    emitSync();
+    return true;
   } catch (err) {
     console.warn("Neon sync (merge) failed:", err);
-    // Still switch to the account cache so the user sees their account data.
-    setStoreNamespace(userId);
+    emitSync();
+    return true;
   }
+}
+
+/** Explicit guest-import consent (RC-33): "Bring your habits with you?" */
+export async function importGuestData(): Promise<void> {
+  if (!currentUserId) return;
+  await mergeOnSignIn(currentUserId, { forceGuestImport: true });
+}
+
+/** "Keep separate" (RC-33): remember for this exact guest history. */
+export function dismissGuestImport() {
+  if (!currentUserId) return;
+  const guest = loadStore(null);
+  const store = loadStore(currentUserId);
+  saveStore(
+    {
+      ...store,
+      pendingGuestImport: false,
+      guestImportDeclinedFingerprint: guestHasMeaningfulData(guest)
+        ? guestFingerprint(guest)
+        : store.guestImportDeclinedFingerprint,
+    },
+    currentUserId,
+  );
+}
+
+/** Retry overflow habits after pause/archive frees a slot (CB-06). */
+export function retryOverflow() {
+  if (!currentUserId) return;
+  const store = loadStore(currentUserId);
+  if (store.overflowHabits.length === 0) return;
+  void mergeOnSignIn(currentUserId);
 }
 
 /** Resolve an ambiguous merge: merge into cloud habit, or keep separate. */
@@ -411,39 +1027,61 @@ export async function resolveMergeDecision(
   localHabitId: string,
   merge: boolean,
 ): Promise<void> {
-  const store = loadStore();
+  const userId = currentUserId;
+  const store = loadStore(userId);
   const decision = store.pendingMergeDecisions.find(
     (d) => d.localHabitId === localHabitId,
   );
   if (!decision) return;
-  let next: Store = {
-    ...store,
+  if (merge) {
+    const idMap = new Map([[localHabitId, decision.cloudHabitId]]);
+    const remapped = remapDays(store, idMap);
+    const next: Store = {
+      ...store,
+      pendingMergeDecisions: store.pendingMergeDecisions.filter(
+        (d) => d.localHabitId !== localHabitId,
+      ),
+      habits: store.habits.filter((h) => h.id !== localHabitId),
+      days: remapped.days,
+      entryUpdatedAt: remapped.entryUpdatedAt,
+    };
+    saveStore(next, userId);
+    for (const [date, day] of Object.entries(next.days)) {
+      if (decision.cloudHabitId in day) {
+        pushEntry(
+          date,
+          decision.cloudHabitId,
+          day[decision.cloudHabitId],
+          next.entryUpdatedAt[date]?.[decision.cloudHabitId],
+        );
+      }
+    }
+    return;
+  }
+  const habit = store.habits.find((h) => h.id === localHabitId);
+  if (!habit || !userId) return;
+  if (isActive(habit) && store.habits.filter(isActive).length > MAX_ACTIVE_HABITS) {
+    return; // keep the decision until a slot frees
+  }
+  pushHabit(habit);
+  await flushQueue(userId);
+  const stillPending = loadQueue(userId).ops.some(
+    (o) => o.kind === "habit" && o.habitId === habit.id,
+  );
+  if (stillPending) return; // decision retained until ack
+  const next: Store = {
+    ...loadStore(userId),
     pendingMergeDecisions: store.pendingMergeDecisions.filter(
       (d) => d.localHabitId !== localHabitId,
     ),
+    syncedHabitIds: Array.from(new Set([...store.syncedHabitIds, habit.id])),
   };
-  if (merge) {
-    const idMap = new Map([[localHabitId, decision.cloudHabitId]]);
-    next = {
-      ...next,
-      habits: next.habits.filter((h) => h.id !== localHabitId),
-      days: remapDays(next, idMap),
-    };
-    saveStore(next);
-    // Push merged entries up.
-    for (const [date, day] of Object.entries(next.days)) {
-      if (day[decision.cloudHabitId]) pushEntry(date, decision.cloudHabitId, true);
-    }
-  } else {
-    const habit = next.habits.find((h) => h.id === localHabitId);
-    saveStore(next);
-    if (habit && currentUserId) {
-      await pushHabitRows(habit, currentUserId).catch((err) =>
-        console.warn("Neon sync (keep separate) failed:", err),
-      );
-      for (const [date, day] of Object.entries(next.days)) {
-        if (day[habit.id]) pushEntry(date, habit.id, true);
-      }
+  saveStore(next, userId);
+  for (const [date, day] of Object.entries(next.days)) {
+    if (habit.id in day) {
+      pushEntry(date, habit.id, day[habit.id], next.entryUpdatedAt[date]?.[habit.id]);
     }
   }
 }
+
+export { clearQueue };
