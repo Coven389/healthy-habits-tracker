@@ -374,3 +374,32 @@ export function toggleReadSlug(slug: string): string[] {
   storeSlugs(READ_KEY, next);
   return next;
 }
+
+/** Editorial "Add to my habits" suggestion per article (Phase 1). */
+export interface HabitSuggestion {
+  name: string;
+  icon: string;
+  category: "Mindset" | "Body" | "Food" | "Mind" | "Rest" | "Heart";
+}
+export const HABIT_SUGGESTIONS: Record<string, HabitSuggestion> = {
+  "why-small-habits-beat-big-resolutions": { name: "One tiny healthy action", icon: "sprout", category: "Mindset" },
+  "hydration-the-easiest-win-of-the-day": { name: "Refill my water bottle", icon: "glass-water", category: "Body" },
+  "movement-snacks-exercise-without-the-gym": { name: "5-minute movement snack", icon: "footprints", category: "Body" },
+  "building-a-plate-that-keeps-you-full": { name: "Fruit or veg with a meal", icon: "apple", category: "Food" },
+  "sunlight-fresh-air-and-your-body-clock": { name: "Morning sunlight outside", icon: "sun", category: "Body" },
+  "the-wind-down-hour-sleep-starts-before-bed": { name: "Wind down before bed", icon: "moon", category: "Rest" },
+  "habit-stacking-make-healthy-choices-automatic": { name: "Stack a habit on my routine", icon: "calendar-check", category: "Mindset" },
+  "progress-not-perfection": { name: "Note one small win", icon: "star", category: "Mindset" },
+  "the-power-of-a-positive-morning-routine": { name: "Calm morning start", icon: "sun", category: "Mindset" },
+  "digital-balance-taking-a-break-from-screens": { name: "Screen-free break", icon: "leaf", category: "Mind" },
+  "gratitude-noticing-the-good-in-every-day": { name: "Three things I'm thankful for", icon: "heart", category: "Heart" },
+  "managing-stress-before-it-builds-up": { name: "Slow breathing reset", icon: "wind", category: "Mind" },
+  "eat-the-rainbow-adding-variety-to-your-meals": { name: "Eat a new colour today", icon: "carrot", category: "Food" },
+  "healthy-eating-starts-with-preparation": { name: "Prep one healthy snack", icon: "utensils", category: "Food" },
+  "stretch-move-and-reset": { name: "Stretch and reset", icon: "person-standing", category: "Body" },
+  "personal-hygiene-small-routines-that-protect-your-health": { name: "Brush and floss", icon: "sparkles", category: "Body" },
+  "rest-is-productive-too": { name: "Uninterrupted rest break", icon: "bed", category: "Rest" },
+  "healthy-relationships-are-healthy-habits": { name: "Message someone I care about", icon: "message-circle", category: "Heart" },
+  "design-your-environment-for-success": { name: "Set up tomorrow's healthy cue", icon: "target", category: "Mindset" },
+  "the-weekly-reset-reflect-learn-and-prepare": { name: "Weekly reset and reflect", icon: "notebook-pen", category: "Mindset" },
+};

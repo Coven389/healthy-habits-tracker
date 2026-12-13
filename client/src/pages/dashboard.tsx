@@ -6,15 +6,19 @@ import { Badge } from "@/components/ui/badge";
 import { useHabits } from "@/hooks/use-habits";
 import { useAuth } from "@/hooks/use-auth";
 import { consumeAuthError } from "@/lib/auth-errors";
+import { habitState } from "@/lib/habits";
 import {
-  bestStreak,
-  completionRate,
-  currentStreak,
-  dateKey,
-  dayCount,
+  activityStreak,
+  bestActivityStreak,
+  completionPercent,
+  dayStats,
+  fullCompletionStreak,
   totalCheckIns,
-  HABITS,
-} from "@/lib/habits";
+} from "@/lib/habit-math";
+import { weeklySummary, weakestHabit } from "@/lib/insights";
+import { addDays, dateKey, formatKey } from "@/lib/dates";
+import { downloadExport } from "@/lib/export-data";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -156,28 +160,118 @@ function ArticleOfTheDayCard() {
   );
 }
 
+function SettingsCard() {
+  const { store, updateSettings } = useHabits();
+  const { settings } = store;
+  return (
+    <Card className="mt-6">
+      <CardHeader>
+        <CardTitle className="text-base">Settings</CardTitle>
+        <CardDescription>
+          Week start shapes weekly targets, summaries and charts. The daily
+          goal is optional and off unless you turn it on.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <label className="flex items-center gap-3 text-sm font-medium">
+          Week starts on
+          <select
+            value={settings.weekStart}
+            onChange={(e) =>
+              updateSettings({ ...settings, weekStart: Number(e.target.value) })
+            }
+            className="h-10 rounded-md border border-input bg-background px-2 text-sm"
+            data-testid="select-week-start"
+          >
+            <option value={1}>Monday</option>
+            <option value={0}>Sunday</option>
+            <option value={6}>Saturday</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-3 text-sm font-medium">
+          <input
+            type="checkbox"
+            checked={settings.dailyGoal !== null}
+            onChange={(e) =>
+              updateSettings({
+                ...settings,
+                dailyGoal: e.target.checked ? 3 : null,
+              })
+            }
+            className="h-5 w-5"
+          />
+          Daily goal
+          {settings.dailyGoal !== null && (
+            <Input
+              type="number"
+              min={1}
+              max={20}
+              value={settings.dailyGoal}
+              onChange={(e) =>
+                updateSettings({
+                  ...settings,
+                  dailyGoal: Math.min(20, Math.max(1, Number(e.target.value) || 1)),
+                })
+              }
+              className="w-20"
+              aria-label="Habits per day goal"
+            />
+          )}
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => downloadExport(store, "json")}>
+            Export data (JSON)
+          </Button>
+          <Button variant="outline" onClick={() => downloadExport(store, "csv")}>
+            Export check-ins (CSV)
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Archived habits:{" "}
+          {store.habits.filter((h) => habitState(h) === "archived").length} —
+          restore them from the Habits page.
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function Dashboard() {
   const { store, resetAllData } = useHabits();
   const { account } = useAuth();
   const [confirmingReset, setConfirmingReset] = useState(false);
 
+  const today = dateKey(0);
+  const todayStats = dayStats(store.habits, store.days, today);
+  const summary = weeklySummary(store);
+  const weak = weakestHabit(store);
   const stats = [
     {
       label: "Done today",
-      value: `${dayCount(store, dateKey(0))}/${HABITS.length}`,
+      value:
+        todayStats.scheduled === 0
+          ? "Rest day"
+          : `${todayStats.done}/${todayStats.scheduled}`,
       icon: CheckSquare,
     },
-    { label: "Current streak", value: `${currentStreak(store)} days`, icon: Flame },
-    { label: "Best streak", value: `${bestStreak(store)} days`, icon: Trophy },
-    { label: "Total check-ins", value: String(totalCheckIns(store)), icon: Target },
+    { label: "Activity streak", value: `${activityStreak(store)} days`, icon: Flame },
+    {
+      label: "Full-completion streak",
+      value: `${fullCompletionStreak(store)} days`,
+      icon: Trophy,
+    },
+    { label: "Total check-ins", value: String(totalCheckIns(store.days)), icon: Target },
   ];
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-6">
       <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
       <p className="mt-1 text-muted-foreground">
-        {completionRate(store, 7)}% completion this week ·{" "}
-        {completionRate(store, 30)}% over the last 30 days.
+        {summary.percent ?? 0}% of scheduled habits this week
+        {summary.delta !== null &&
+          ` (${summary.delta >= 0 ? "+" : ""}${summary.delta} vs last week)`}{" "}
+        · {completionPercent(store.habits, store.days, addDays(today, -29), today) ?? 0}%
+        over the last 30 days · best streak {bestActivityStreak(store)} days.
       </p>
 
       <div className="mt-6 grid gap-4 sm:grid-cols-2">
@@ -194,7 +288,35 @@ export default function Dashboard() {
         ))}
       </div>
 
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle className="text-base">This week</CardTitle>
+          <CardDescription>
+            {summary.checkIns} check-ins
+            {summary.bestDay
+              ? ` · best day ${formatKey(summary.bestDay)}`
+              : ""}
+            . Insights are free forever and computed from your own
+            check-offs.
+          </CardDescription>
+        </CardHeader>
+        {weak && weak.percent < 50 && (
+          <CardContent>
+            <p className="text-sm text-muted-foreground">
+              “{weak.habit.name}” is at {weak.percent}% over the last 30
+              scheduled days. Small steps count — browse the{" "}
+              <Link href="/articles" className="underline">
+                wellness library
+              </Link>{" "}
+              for ideas.
+            </p>
+          </CardContent>
+        )}
+      </Card>
+
       <ArticleOfTheDayCard />
+
+      <SettingsCard />
 
       <ConnectedAccountsCard />
 

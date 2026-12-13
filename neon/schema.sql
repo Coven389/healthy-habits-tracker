@@ -105,3 +105,7 @@ create policy "habit_entries_update_own" on public.habit_entries
 create policy "habit_entries_delete_own" on public.habit_entries
   for delete to authenticated
   using ((select auth.user_id()) = user_id);
+
+-- Phase 1 (custom habits): fresh installs run this file, then
+-- neon/migration-phase1.sql (expand step). Production applies the migration
+-- only after Neon-branch rehearsal + explicit approval.

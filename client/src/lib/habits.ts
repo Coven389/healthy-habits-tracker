@@ -1,181 +1,452 @@
 /**
- * Local data layer for the repaired Healthy Habits Tracker.
+ * Local data layer, Phase 1 (custom habits + goals + insights).
  *
- * The original app used an Express server + PostgreSQL + Replit Auth, none of
- * which can run on Cloudflare static assets, and the server code is missing
- * from the repo. This module replaces that layer with localStorage so the
- * website works as a static Cloudflare deployment.
- *
- * IMPORTANT: all data stays in this browser on this device. There is no
- * account, no password, and nothing is sent to a server. Clearing browser
- * site data deletes the history. If real accounts / cross-device sync are
- * wanted later, swap this module for Neon Auth + Postgres calls behind
- * the same function signatures.
+ * Store v2: habit definitions are data (not code), each with an
+ * effective-dated schedule/state history so editing a schedule today never
+ * rewrites past streaks or percentages (CB-01). Guest data lives in its own
+ * localStorage namespace; each signed-in account gets a separate namespace
+ * so accounts never leak into each other on a shared device (RC-07).
+ * The v1 store is read once for migration and left in place one release.
  */
 
-export interface Habit {
-  id: string;
-  title: string;
-  description: string;
-  /** Suggested time of day, shown on the Schedule page. */
-  time: string;
-  category: string;
+import { addDays, dateKey, isDateKey, todayKey, type DateKey } from "./dates";
+
+export { dateKey };
+export type { DateKey };
+
+export const MAX_ACTIVE_HABITS = 20;
+export const HABIT_COLORS = [
+  "teal",
+  "blue",
+  "violet",
+  "amber",
+  "rose",
+  "green",
+  "slate",
+] as const;
+export type HabitColor = (typeof HABIT_COLORS)[number];
+
+export const HABIT_CATEGORIES = [
+  "Mindset",
+  "Body",
+  "Food",
+  "Mind",
+  "Rest",
+  "Heart",
+  "Custom",
+] as const;
+export type HabitCategory = (typeof HABIT_CATEGORIES)[number];
+
+export type HabitState = "active" | "paused" | "archived";
+export type HabitSource = "default" | "custom" | "article";
+
+/** One effective-dated period of schedule + state (CB-01). */
+export interface SchedulePeriod {
+  effectiveFrom: DateKey;
+  /** Exclusive end; null = current/open period. */
+  effectiveUntil: DateKey | null;
+  /** Weekdays 0=Sun..6=Sat, 1-7 entries, no duplicates. */
+  scheduleDays: number[];
+  /** 1-7; < scheduleDays.length means a flexible weekly target (RC-05). */
+  targetPerWeek: number;
+  state: HabitState;
 }
 
-export const HABITS: Habit[] = [
-  {
-    id: "water",
-    title: "Drink water",
-    description: "Have a full glass of water to stay hydrated.",
-    time: "08:00",
-    category: "Body",
-  },
-  {
-    id: "move",
-    title: "Move your body",
-    description: "Walk, stretch, dance, or exercise for at least 20 minutes.",
-    time: "09:00",
-    category: "Body",
-  },
-  {
-    id: "healthy-meal",
-    title: "Eat something healthy",
-    description: "Include fruit or vegetables in at least one meal.",
-    time: "12:30",
-    category: "Food",
-  },
-  {
-    id: "fresh-air",
-    title: "Get fresh air & sunlight",
-    description: "Spend a few minutes outside, even a short walk counts.",
-    time: "15:00",
-    category: "Mind",
-  },
-  {
-    id: "learn",
-    title: "Learn something new",
-    description: "Read, practise a skill, or watch something educational.",
-    time: "17:00",
-    category: "Mind",
-  },
-  {
-    id: "kindness",
-    title: "Do something kind",
-    description: "Help someone, say thank you, or send an encouraging message.",
-    time: "18:30",
-    category: "Heart",
-  },
-  {
-    id: "sleep",
-    title: "Wind down for sleep",
-    description: "Screens off and lights low at least 30 minutes before bed.",
-    time: "21:30",
-    category: "Rest",
-  },
-];
+export interface HabitDef {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  color: HabitColor;
+  category: HabitCategory;
+  source: HabitSource;
+  /** Default key ("water"...) or article slug; null for custom. */
+  sourceKey: string | null;
+  /** Naive local suggestion time "HH:MM" or null. */
+  timeOfDay: string | null;
+  sortOrder: number;
+  createdDate: DateKey;
+  updatedAt: string;
+  history: SchedulePeriod[];
+}
+
+/** Current (open) period of a habit. */
+export function currentPeriod(habit: HabitDef): SchedulePeriod {
+  return (
+    habit.history.find((p) => p.effectiveUntil === null) ??
+    habit.history[habit.history.length - 1]
+  );
+}
+export function habitState(habit: HabitDef): HabitState {
+  return currentPeriod(habit).state;
+}
+export function isActive(habit: HabitDef): boolean {
+  return habitState(habit) === "active";
+}
+
+/** Period in force on a date, or null before the habit existed. */
+export function periodOn(habit: HabitDef, key: DateKey): SchedulePeriod | null {
+  if (key < habit.createdDate) return null;
+  for (const p of habit.history) {
+    if (
+      key >= p.effectiveFrom &&
+      (p.effectiveUntil === null || key < p.effectiveUntil)
+    ) {
+      return p;
+    }
+  }
+  // Legacy gap (history starts after createdDate): earliest period applies.
+  return habit.history[0] ?? null;
+}
+
+/**
+ * Apply a schedule/state/target change effective today (or `from`).
+ * Past periods are untouched, so historical results never change (CB-01).
+ * A second change on the same day replaces that day's period.
+ */
+export function applyScheduleChange(
+  habit: HabitDef,
+  change: Partial<Pick<SchedulePeriod, "scheduleDays" | "targetPerWeek" | "state">>,
+  from: DateKey = todayKey(),
+): HabitDef {
+  const cur = currentPeriod(habit);
+  const next: SchedulePeriod = {
+    effectiveFrom: from,
+    effectiveUntil: null,
+    scheduleDays: [...(change.scheduleDays ?? cur.scheduleDays)].sort(),
+    targetPerWeek: change.targetPerWeek ?? cur.targetPerWeek,
+    state: change.state ?? cur.state,
+  };
+  let history = habit.history.map((p) => ({ ...p }));
+  if (cur.effectiveFrom === from) {
+    history = history.filter((p) => p.effectiveFrom !== from);
+  } else if (from > cur.effectiveFrom) {
+    history = history.map((p) =>
+      p.effectiveUntil === null ? { ...p, effectiveUntil: from } : p,
+    );
+  } else {
+    // Backdated change before current period start: clamp to today semantics
+    // by replacing the open period (never rewrite closed periods).
+    history = history.filter((p) => p.effectiveUntil !== null);
+    next.effectiveFrom = cur.effectiveFrom;
+  }
+  history.push(next);
+  history.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+  return { ...habit, history, updatedAt: new Date().toISOString() };
+}
 
 export interface Profile {
   firstName: string;
 }
 
-/** habitId -> done, for one calendar day. */
-export type DayRecord = Record<string, boolean>;
-
-export interface Store {
-  profile: Profile | null;
-  days: Record<string, DayRecord>;
+export interface Settings {
+  /** 1=Mon (default), 0=Sun, 6=Sat. */
+  weekStart: number;
+  /** null = daily goal off (default). */
+  dailyGoal: number | null;
+  timezone: string | null;
 }
 
-const STORAGE_KEY = "healthy-habits-tracker:v1";
+export type DayRecord = Record<string, boolean>;
+
+export interface MergeDecision {
+  localHabitId: string;
+  cloudHabitId: string;
+  name: string;
+}
+
+export interface Store {
+  version: 2;
+  profile: Profile | null;
+  habits: HabitDef[];
+  days: Record<string, DayRecord>;
+  settings: Settings;
+  /** Habits that could not merge/create due to max-20; durable (RC-06). */
+  overflowHabits: HabitDef[];
+  /** Ambiguous guest->account matches awaiting the user's choice (RC-06). */
+  pendingMergeDecisions: MergeDecision[];
+  /** Permanent-deletion tombstones for offline sync (RC-08). */
+  tombstones: Array<{ habitId: string; deletedAt: string }>;
+  /** Habit ids known to exist in the cloud (deletion-elsewhere detection). */
+  syncedHabitIds: string[];
+  /** Guest store only: accounts this guest data already merged into. */
+  mergedIntoUserIds: string[];
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  weekStart: 1,
+  dailyGoal: null,
+  timezone: null,
+};
+
+const DAILY = [0, 1, 2, 3, 4, 5, 6];
+
+function defaultHabit(
+  sourceKey: string,
+  name: string,
+  description: string,
+  icon: string,
+  color: HabitColor,
+  category: HabitCategory,
+  timeOfDay: string,
+  sortOrder: number,
+  createdDate: DateKey,
+): HabitDef {
+  return {
+    id: sourceKey,
+    name,
+    description,
+    icon,
+    color,
+    category,
+    source: "default",
+    sourceKey,
+    timeOfDay,
+    sortOrder,
+    createdDate,
+    updatedAt: new Date().toISOString(),
+    history: [
+      {
+        effectiveFrom: createdDate,
+        effectiveUntil: null,
+        scheduleDays: [...DAILY],
+        targetPerWeek: 7,
+        state: "active",
+      },
+    ],
+  };
+}
+
+/** The original seven habits, as data. Ids stay the legacy keys locally. */
+export function defaultHabits(createdDate: DateKey = todayKey()): HabitDef[] {
+  return [
+    defaultHabit("water", "Drink water", "Have a full glass of water to stay hydrated.", "droplets", "blue", "Body", "08:00", 0, createdDate),
+    defaultHabit("move", "Move your body", "Walk, stretch, dance, or exercise for at least 20 minutes.", "footprints", "green", "Body", "09:00", 1, createdDate),
+    defaultHabit("healthy-meal", "Eat something healthy", "Include fruit or vegetables in at least one meal.", "salad", "green", "Food", "12:30", 2, createdDate),
+    defaultHabit("fresh-air", "Get fresh air & sunlight", "Spend a few minutes outside, even a short walk counts.", "sun", "amber", "Mind", "15:00", 3, createdDate),
+    defaultHabit("learn", "Learn something new", "Read, practise a skill, or watch something educational.", "book-open", "violet", "Mind", "17:00", 4, createdDate),
+    defaultHabit("kindness", "Do something kind", "Help someone, say thank you, or send an encouraging message.", "heart", "rose", "Heart", "18:30", 5, createdDate),
+    defaultHabit("sleep", "Wind down for sleep", "Screens off and lights low at least 30 minutes before bed.", "moon", "violet", "Rest", "21:30", 6, createdDate),
+  ];
+}
+
+/** Legacy export for the public home page (names/descriptions only). */
+export const HABITS = defaultHabits("2026-01-01").map((h) => ({
+  id: h.id,
+  title: h.name,
+  description: h.description,
+  time: h.timeOfDay ?? "",
+  category: h.category,
+}));
+
+export function emptyStore(): Store {
+  return {
+    version: 2,
+    profile: null,
+    habits: defaultHabits(),
+    days: {},
+    settings: { ...DEFAULT_SETTINGS },
+    overflowHabits: [],
+    pendingMergeDecisions: [],
+    tombstones: [],
+    syncedHabitIds: [],
+    mergedIntoUserIds: [],
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Storage namespaces (RC-07): guest vs per-account caches.
+// ---------------------------------------------------------------------------
+const V1_KEY = "healthy-habits-tracker:v1";
+const GUEST_KEY = "healthy-habits-tracker:v2:guest";
 export const STORE_EVENT = "healthy-habits-tracker:changed";
 
-const emptyStore: Store = { profile: null, days: {} };
+let namespaceUserId: string | null = null;
+export function setStoreNamespace(userId: string | null) {
+  if (namespaceUserId === userId) return;
+  namespaceUserId = userId;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(STORE_EVENT));
+  }
+}
+export function storeNamespace(): string | null {
+  return namespaceUserId;
+}
+export function storageKey(userId: string | null): string {
+  return userId ? `healthy-habits-tracker:v2:user:${userId}` : GUEST_KEY;
+}
 
-export function loadStore(): Store {
+function readRaw(key: string): string | null {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...emptyStore };
-    const parsed = JSON.parse(raw) as Partial<Store>;
-    return {
-      profile: parsed.profile ?? null,
-      days: parsed.days ?? {},
-    };
+    return window.localStorage.getItem(key);
   } catch {
-    return { ...emptyStore };
+    return null;
   }
 }
 
-export function saveStore(store: Store) {
+/** Migrate a v1 store ({profile, days}) to v2, preserving all history. */
+export function migrateV1(v1: {
+  profile?: Profile | null;
+  days?: Record<string, DayRecord>;
+}): Store {
+  const days = v1.days ?? {};
+  const keys = Object.keys(days).filter(isDateKey).sort();
+  const created = keys[0] ?? todayKey();
+  const store = emptyStore();
+  store.profile = v1.profile ?? null;
+  store.days = days;
+  store.habits = defaultHabits(created);
+  return store;
+}
+
+function normalizeStore(parsed: Partial<Store>): Store | null {
+  if (!Array.isArray(parsed.habits) || typeof parsed.days !== "object" || !parsed.days) {
+    return null;
+  }
+  const base = emptyStore();
+  return {
+    ...base,
+    ...parsed,
+    version: 2,
+    settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
+    overflowHabits: parsed.overflowHabits ?? [],
+    pendingMergeDecisions: parsed.pendingMergeDecisions ?? [],
+    tombstones: parsed.tombstones ?? [],
+    syncedHabitIds: parsed.syncedHabitIds ?? [],
+    mergedIntoUserIds: parsed.mergedIntoUserIds ?? [],
+  };
+}
+
+export function loadStore(userId: string | null = namespaceUserId): Store {
+  if (typeof window === "undefined") return emptyStore();
+  const raw = readRaw(storageKey(userId));
+  if (raw) {
+    try {
+      const store = normalizeStore(JSON.parse(raw) as Partial<Store>);
+      if (store) return store;
+    } catch {
+      // fall through to v1 migration / empty
+    }
+  }
+  if (!userId) {
+    const v1Raw = readRaw(V1_KEY);
+    if (v1Raw) {
+      try {
+        const store = migrateV1(JSON.parse(v1Raw));
+        saveStore(store, null);
+        return store;
+      } catch {
+        // corrupt v1: start fresh rather than crash
+      }
+    }
+  }
+  return emptyStore();
+}
+
+export function saveStore(store: Store, userId: string | null = namespaceUserId) {
+  if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    window.localStorage.setItem(storageKey(userId), JSON.stringify(store));
   } catch {
-    // Storage full/blocked: keep the in-memory state usable for this session.
+    // Storage full/blocked: in-memory state stays usable this session.
   }
   window.dispatchEvent(new Event(STORE_EVENT));
 }
 
-/** Local-timezone YYYY-MM-DD key, offset by whole days from today. */
-export function dateKey(offsetDays = 0, from = new Date()): string {
-  const d = new Date(from.getFullYear(), from.getMonth(), from.getDate());
-  d.setDate(d.getDate() + offsetDays);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-export function dayCount(store: Store, key: string): number {
-  const day = store.days[key];
-  if (!day) return 0;
-  return HABITS.filter((h) => day[h.id]).length;
-}
-
-/**
- * Current streak: consecutive days (ending today, or yesterday if today has
- * nothing checked yet) with at least one habit completed.
- */
-export function currentStreak(store: Store): number {
-  let offset = dayCount(store, dateKey(0)) > 0 ? 0 : -1;
-  let streak = 0;
-  while (dayCount(store, dateKey(offset)) > 0) {
-    streak += 1;
-    offset -= 1;
+// ---------------------------------------------------------------------------
+// Validation (RC-03) — mirrored by DB checks.
+// ---------------------------------------------------------------------------
+export function validateScheduleDays(days: number[]): string | null {
+  if (!Array.isArray(days) || days.length < 1 || days.length > 7) {
+    return "Choose at least one day.";
   }
-  return streak;
-}
-
-export function bestStreak(store: Store): number {
-  const keys = Object.keys(store.days)
-    .filter((k) => dayCount(store, k) > 0)
-    .sort();
-  let best = 0;
-  let run = 0;
-  let prev: string | null = null;
-  for (const key of keys) {
-    const prevKey = dateKey(-1, new Date(`${key}T12:00:00`));
-    run = prev === prevKey ? run + 1 : 1;
-    best = Math.max(best, run);
-    prev = key;
+  if (new Set(days).size !== days.length) return "Days must not repeat.";
+  if (days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) {
+    return "Days must be weekdays.";
   }
-  return best;
+  return null;
 }
 
-export function totalCheckIns(store: Store): number {
-  return Object.keys(store.days).reduce(
-    (sum, key) => sum + dayCount(store, key),
-    0,
-  );
+export function validateHabitInput(input: {
+  name: string;
+  description: string;
+  scheduleDays: number[];
+  targetPerWeek: number;
+}): string | null {
+  if (input.name.trim().length < 1 || input.name.trim().length > 60) {
+    return "Name must be 1–60 characters.";
+  }
+  if (input.description.length > 200) {
+    return "Description must be 200 characters or fewer.";
+  }
+  const sched = validateScheduleDays(input.scheduleDays);
+  if (sched) return sched;
+  if (
+    !Number.isInteger(input.targetPerWeek) ||
+    input.targetPerWeek < 1 ||
+    input.targetPerWeek > input.scheduleDays.length
+  ) {
+    return "Weekly target must be between 1 and the number of scheduled days.";
+  }
+  return null;
 }
 
-/** Completion percentage over the last `days` days (including today). */
-export function completionRate(store: Store, days: number): number {
-  let done = 0;
-  for (let i = 0; i < days; i += 1) done += dayCount(store, dateKey(-i));
-  return Math.round((done / (days * HABITS.length)) * 100);
+export function normalizeName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-export function encouragement(done: number): string {
+export function activeHabits(store: Store): HabitDef[] {
+  return store.habits.filter(isActive).sort((a, b) => a.sortOrder - b.sortOrder);
+}
+export function canAddActive(store: Store): boolean {
+  return activeHabits(store).length < MAX_ACTIVE_HABITS;
+}
+
+export function newHabitId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `habit-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function makeHabit(
+  input: Partial<HabitDef> & Pick<HabitDef, "name">,
+  today: DateKey = todayKey(),
+): HabitDef {
+  const scheduleDays = input.history
+    ? currentPeriod(input as HabitDef).scheduleDays
+    : [...DAILY];
+  return {
+    id: input.id ?? newHabitId(),
+    name: input.name,
+    description: input.description ?? "",
+    icon: input.icon ?? "sparkles",
+    color: input.color ?? "teal",
+    category: input.category ?? "Custom",
+    source: input.source ?? "custom",
+    sourceKey: input.sourceKey ?? null,
+    timeOfDay: input.timeOfDay ?? null,
+    sortOrder: input.sortOrder ?? 0,
+    createdDate: input.createdDate ?? today,
+    updatedAt: new Date().toISOString(),
+    history: input.history ?? [
+      {
+        effectiveFrom: input.createdDate ?? today,
+        effectiveUntil: null,
+        scheduleDays,
+        targetPerWeek: scheduleDays.length,
+        state: "active",
+      },
+    ],
+  };
+}
+
+/** Encouraging copy, never shaming (D3). */
+export function encouragement(done: number, scheduled: number): string {
+  if (scheduled === 0) return "Rest day — nothing scheduled. Enjoy it!";
   if (done === 0) return "A fresh day — tick off your first habit to get going.";
-  if (done <= 2) return "Good start! Small steps build strong habits.";
-  if (done <= 4) return "You're over halfway — keep the momentum going.";
-  if (done < HABITS.length) return "Almost there — just a little more today.";
-  return "All 7 habits done. Amazing day — well done!";
+  if (done >= scheduled) return "Everything scheduled is done. Amazing day — well done!";
+  if (done / scheduled >= 0.5) return "You're over halfway — keep the momentum going.";
+  return "Good start! Small steps build strong habits.";
 }
+
+export { addDays, todayKey };

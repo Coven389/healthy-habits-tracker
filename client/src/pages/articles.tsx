@@ -6,6 +6,7 @@ import {
   BookmarkCheck,
   CheckCircle2,
   Clock,
+  Plus,
   Search,
   Sparkles,
 } from "lucide-react";
@@ -19,10 +20,14 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { HabitEditor } from "@/components/habit-editor";
+import { useHabits } from "@/hooks/use-habits";
+import { habitState } from "@/lib/habits";
 import {
   ARTICLE_CATEGORIES,
   ARTICLES,
   ARTICLES_DISCLAIMER,
+  HABIT_SUGGESTIONS,
   getArticle,
   loadReadSlugs,
   loadSavedSlugs,
@@ -33,6 +38,54 @@ import {
 } from "@/lib/articles";
 
 type CategoryFilter = "All" | ArticleCategory;
+
+function AddToHabits({ article }: { article: Article }) {
+  const { store, setHabitState } = useHabits();
+  const [editorOpen, setEditorOpen] = useState(false);
+  const suggestion = HABIT_SUGGESTIONS[article.slug];
+  if (!suggestion) return null;
+  const existing = store.habits.find((h) => h.sourceKey === article.slug);
+  const state = existing ? habitState(existing) : null;
+  return (
+    <>
+      {existing && state === "active" ? (
+        <Button variant="outline" disabled data-testid="button-article-habit-added">
+          <CheckCircle2 className="mr-2 h-4 w-4" /> Added to my habits
+        </Button>
+      ) : existing ? (
+        <Button
+          variant="outline"
+          onClick={() => setHabitState(existing.id, "active")}
+          data-testid="button-article-habit-restore"
+        >
+          <Plus className="mr-2 h-4 w-4" />
+          {state === "paused" ? "Resume this habit" : "Restore this habit"}
+        </Button>
+      ) : (
+        <Button
+          variant="outline"
+          onClick={() => setEditorOpen(true)}
+          data-testid="button-article-add-habit"
+        >
+          <Plus className="mr-2 h-4 w-4" /> Add to my habits
+        </Button>
+      )}
+      <HabitEditor
+        open={editorOpen}
+        onOpenChange={setEditorOpen}
+        habit={null}
+        prefill={{
+          name: suggestion.name,
+          description: article.tryItToday,
+          icon: suggestion.icon,
+          category: suggestion.category,
+          source: "article",
+          sourceKey: article.slug,
+        }}
+      />
+    </>
+  );
+}
 
 function useArticleState() {
   const [saved, setSaved] = useState<string[]>(() => loadSavedSlugs());
@@ -291,6 +344,7 @@ export function ArticleReader() {
           <CheckCircle2 className="mr-2 h-4 w-4" />
           {isRead ? "Read" : "Mark as read"}
         </Button>
+        <AddToHabits article={article} />
       </div>
 
       {related.length > 0 && (
