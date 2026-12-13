@@ -33,6 +33,7 @@ import {
   loadQueue,
   opsForUser,
   orderedOps,
+  remapQueueOps,
   saveQueue,
   type SyncOp,
   type SyncStatus,
@@ -62,6 +63,7 @@ export const SYNC_EVENT = "healthy-habits-tracker:sync-changed";
 
 let currentUserId: string | null = null;
 let generation = 0;
+let lastPullError: string | null = null;
 let onlineListenerBound = false;
 
 export function syncGeneration(): number {
@@ -95,7 +97,8 @@ function bindOnlineListener() {
   if (onlineListenerBound || typeof window === "undefined") return;
   onlineListenerBound = true;
   window.addEventListener("online", () => {
-    if (currentUserId) void flushQueue(currentUserId);
+    // RC-39: reconnect must pull fresh cloud data, not only flush uploads.
+    if (currentUserId) void mergeOnSignIn(currentUserId);
     emitSync();
   });
   window.addEventListener("offline", emitSync);
@@ -106,11 +109,21 @@ export function getSyncStatus(): SyncStatus {
     return { state: "synced", pending: 0, lastSyncedAt: null };
   }
   const online = typeof navigator === "undefined" ? true : navigator.onLine;
-  return deriveStatus(loadQueue(currentUserId), online);
+  const status = deriveStatus(loadQueue(currentUserId), online);
+  if (status.state === "synced" && lastPullError) {
+    return {
+      state: "error",
+      pending: 0,
+      error: lastPullError,
+      lastSyncedAt: status.lastSyncedAt,
+    };
+  }
+  return status;
 }
 
 export function retrySync() {
-  if (currentUserId) void flushQueue(currentUserId);
+  // Explicit sync = push + pull (RC-39).
+  if (currentUserId) void mergeOnSignIn(currentUserId);
 }
 
 // ---------------------------------------------------------------------------
@@ -134,6 +147,7 @@ interface HabitRow {
   archived_at: string | null;
   created_at: string;
   updated_at: string;
+  reset_generation: number;
 }
 interface HistoryRow {
   user_id: string;
@@ -145,7 +159,7 @@ interface HistoryRow {
   state: SchedulePeriod["state"];
 }
 
-function habitToRow(habit: HabitDef, userId: string): HabitRow {
+function habitToRow(habit: HabitDef, userId: string, resetGeneration = 0): HabitRow {
   const period = currentPeriod(habit);
   return {
     id: habit.id,
@@ -165,6 +179,7 @@ function habitToRow(habit: HabitDef, userId: string): HabitRow {
     archived_at: period.state === "archived" ? new Date().toISOString() : null,
     created_at: `${habit.createdDate}T12:00:00Z`,
     updated_at: habit.updatedAt,
+    reset_generation: resetGeneration,
   };
 }
 
@@ -210,6 +225,7 @@ async function pushHabitRows(
   userId: string,
   allowSourceRecreate = false,
   allowPreReset = false,
+  resetGeneration = loadStore(userId).resetGeneration,
 ): Promise<string> {
   if (!neon) return habit.id;
   const historyRows: HistoryRow[] = habit.history.map((p) => ({
@@ -222,10 +238,12 @@ async function pushHabitRows(
     state: p.state,
   }));
   const { data, error } = await neon.rpc("upsert_habit_with_history", {
-    p_habit: habitToRow(habit, userId),
+    p_habit: habitToRow(habit, userId, resetGeneration),
     p_history: historyRows,
     p_allow_source_recreate: allowSourceRecreate,
     p_allow_pre_reset: allowPreReset,
+    p_expected_user: userId,
+    p_expected_generation: resetGeneration,
   });
   if (error) throw new Error(error.message);
   return (data as string) ?? habit.id;
@@ -245,9 +263,22 @@ function remapLocalHabitId(userId: string, fromId: string, toId: string) {
       syncedHabitIds: Array.from(
         new Set(store.syncedHabitIds.map((id) => (id === fromId ? toId : id))),
       ),
+      overflowHabits: store.overflowHabits.map((h) =>
+        h.id === fromId ? { ...h, id: toId } : h,
+      ),
+      tombstones: store.tombstones.map((t) =>
+        t.habitId === fromId ? { ...t, habitId: toId } : t,
+      ),
+      pendingMergeDecisions: store.pendingMergeDecisions.map((d) => ({
+        ...d,
+        localHabitId: d.localHabitId === fromId ? toId : d.localHabitId,
+        cloudHabitId: d.cloudHabitId === fromId ? toId : d.cloudHabitId,
+      })),
     },
     userId,
   );
+  // RC-37: queued mutations must follow the canonical id too.
+  saveQueue(userId, remapQueueOps(loadQueue(userId), fromId, toId));
 }
 
 const isUuid = (id: string) => /^[0-9a-f-]{36}$/i.test(id);
@@ -262,8 +293,18 @@ const opId = () =>
 // ---------------------------------------------------------------------------
 function enqueue(userId: string, op: Omit<SyncOp, "id" | "userId" | "enqueuedAt" | "attempts" | "lastError">) {
   const queue = loadQueue(userId);
+  const payload =
+    op.payload && typeof op.payload === "object"
+      ? {
+          ...(op.payload as Record<string, unknown>),
+          resetGeneration:
+            (op.payload as { resetGeneration?: number }).resetGeneration ??
+            loadStore(userId).resetGeneration,
+        }
+      : op.payload;
   const next = enqueueOp(queue, {
     ...op,
+    payload,
     id: opId(),
     userId,
     enqueuedAt: nowIso(),
@@ -279,14 +320,17 @@ async function executeOp(userId: string, op: SyncOp): Promise<void> {
   if (!neon) return;
   switch (op.kind) {
     case "habit": {
-      const { habit, allowSourceRecreate } = op.payload as {
+      const { habit, allowSourceRecreate, resetGeneration } = op.payload as {
         habit: HabitDef;
         allowSourceRecreate?: boolean;
+        resetGeneration?: number;
       };
       const canonical = await pushHabitRows(
         habit,
         userId,
         allowSourceRecreate ?? false,
+        false,
+        resetGeneration ?? loadStore(userId).resetGeneration,
       );
       remapLocalHabitId(userId, habit.id, canonical);
       return;
@@ -307,6 +351,7 @@ async function executeOp(userId: string, op: SyncOp): Promise<void> {
         completed: boolean;
         updatedAt: string;
         sourceKey: string | null;
+        resetGeneration?: number;
       };
       const { error } = await neon.from("habit_entries").upsert(
         {
@@ -316,6 +361,8 @@ async function executeOp(userId: string, op: SyncOp): Promise<void> {
           entry_date: p.entryDate,
           completed: p.completed,
           updated_at: p.updatedAt,
+          reset_generation:
+            p.resetGeneration ?? loadStore(userId).resetGeneration,
         },
         { onConflict: "user_id,habit_id,entry_date" },
       );
@@ -323,7 +370,11 @@ async function executeOp(userId: string, op: SyncOp): Promise<void> {
       return;
     }
     case "settings": {
-      const p = op.payload as { settings: Settings; updatedAt: string };
+      const p = op.payload as {
+        settings: Settings;
+        updatedAt: string;
+        resetGeneration?: number;
+      };
       const { error } = await neon.from("profiles").upsert(
         {
           user_id: userId,
@@ -331,6 +382,8 @@ async function executeOp(userId: string, op: SyncOp): Promise<void> {
           daily_goal: p.settings.dailyGoal,
           timezone: p.settings.timezone ?? deviceTimezone(),
           updated_at: p.updatedAt,
+          settings_reset_generation:
+            p.resetGeneration ?? loadStore(userId).resetGeneration,
         },
         { onConflict: "user_id" },
       );
@@ -343,9 +396,16 @@ async function executeOp(userId: string, op: SyncOp): Promise<void> {
       // and reseeds defaults atomically; guards then reject pre-reset
       // stale uploads from other devices. Idempotent per resetId, so a
       // retry after a lost ack never deletes post-reset data.
-      const p = op.payload as { resetId: string; resetAt: string };
+      const p = op.payload as {
+        resetId: string;
+        resetAt: string;
+        resetGeneration?: number;
+      };
       const { data, error } = await neon.rpc("reset_account_history", {
         p_reset_id: p.resetId,
+        p_expected_user: userId,
+        p_expected_generation:
+          p.resetGeneration ?? loadStore(userId).resetGeneration,
       });
       if (error) throw new Error(error.message);
       const result = data as {
@@ -362,7 +422,14 @@ async function executeOp(userId: string, op: SyncOp): Promise<void> {
           },
           userId,
         );
-        saveQueue(userId, dropPreResetOps(loadQueue(userId), result.reset_at));
+        saveQueue(
+          userId,
+          dropPreResetOps(
+            loadQueue(userId),
+            result.reset_at,
+            result.reset_generation,
+          ),
+        );
       }
       return;
     }
@@ -711,15 +778,39 @@ async function mergeOnce(
       }
     }
 
+    // RC-39/RI-11: paginate every pull so long histories cannot be
+    // silently truncated by the Data API row cap.
+    const client = neon;
+    const fetchAll = async (
+      table: string,
+      columns: string,
+      orderBy: string,
+    ): Promise<{ data: unknown[]; error: { message: string } | null }> => {
+      const pageSize = 1000;
+      const all: unknown[] = [];
+      for (let from = 0; ; from += pageSize) {
+        const res = await client
+          .from(table)
+          .select(columns)
+          .order(orderBy, { ascending: true })
+          .range(from, from + pageSize - 1);
+        if (res.error) return { data: all, error: res.error };
+        const rows = (res.data ?? []) as unknown[];
+        all.push(...rows);
+        if (rows.length < pageSize) return { data: all, error: null };
+      }
+    };
     const [habitsRes, historyRes, entriesRes, profileRes, deletionsRes] =
       await Promise.all([
-        neon.from("habits").select("*"),
-        neon.from("habit_schedule_history").select("*"),
-        neon
-          .from("habit_entries")
-          .select("habit_id, habit_key, entry_date, completed, updated_at"),
+        fetchAll("habits", "*", "id"),
+        fetchAll("habit_schedule_history", "*", "habit_id"),
+        fetchAll(
+          "habit_entries",
+          "habit_id, habit_key, entry_date, completed, updated_at",
+          "entry_date",
+        ),
         neon.from("profiles").select("*").eq("user_id", userId),
-        neon.from("habit_deletions").select("habit_id, source_key, deleted_at"),
+        fetchAll("habit_deletions", "habit_id, source_key, deleted_at", "habit_id"),
       ]);
     if (stale()) return true;
     for (const res of [habitsRes, historyRes, entriesRes, profileRes, deletionsRes]) {
@@ -748,7 +839,14 @@ async function mergeOnce(
       !hasPendingReset &&
       (!local.resetAt || isNewer(cloudResetAt, local.resetAt))
     ) {
-      saveQueue(userId, dropPreResetOps(loadQueue(userId), cloudResetAt));
+      saveQueue(
+        userId,
+        dropPreResetOps(
+          loadQueue(userId),
+          cloudResetAt,
+          profileRow?.reset_generation,
+        ),
+      );
       local = {
         ...local,
         habits: [],
@@ -902,12 +1000,9 @@ async function mergeOnce(
             : null,
         entry_date: e.entryDate,
         completed: e.completed,
-        // Explicit import winners stamped before a reset are lifted
-        // just past the cutoff; merge already decided they win (RC-34).
-        updated_at:
-          cloudResetAt && Date.parse(e.updatedAt) <= Date.parse(cloudResetAt)
-            ? new Date(Date.parse(cloudResetAt) + 1).toISOString()
-            : e.updatedAt,
+        // Generation, not lifted timestamps, authorizes import (RC-34).
+        updated_at: e.updatedAt,
+        reset_generation: profileRow?.reset_generation ?? local.resetGeneration,
       }));
     if (rows.length > 0) {
       const { error } = await neon
@@ -982,9 +1077,12 @@ async function mergeOnce(
         null,
       );
     }
+    lastPullError = null;
     emitSync();
     return true;
   } catch (err) {
+    lastPullError =
+      err instanceof Error ? err.message : "Could not refresh from cloud.";
     console.warn("Neon sync (merge) failed:", err);
     emitSync();
     return true;

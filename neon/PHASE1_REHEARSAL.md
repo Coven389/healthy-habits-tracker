@@ -8,23 +8,31 @@ separate approvals and are **not cleared** by this document.
 ## Current corrective SQL under review
 
 - Local branch: `feature/phase1-custom-habits`
-- Corrective SQL commits: `1d08c1d`, `04c460c` (on top of rehearsal-fix
-  commit `debbb07`)
+- Corrective SQL commits: `1d08c1d`, `04c460c`, plus CB-05/RC-34
+  generation-enforcement round on local HEAD after `5b94c25`
+  (remote review head `321549f` predates this round; not pushed)
 - `neon/migration-phase1.sql` sha256:
-  `6948f8c3988b8e38b9f4b970fd8281362a1548b46c86f7f4b463c2200a26bf91`
+  `6d51686efc5c4ce9fa04295749ec2c26cbbc886b215c33c378b2a6876564122f`
 - `neon/rollback-phase1.sql` sha256:
-  `eafac560e71ad74bb08f3c581df3264ffad36f07c5e2e5bc63b3f2a5a3dd955d`
+  `bb5f63f4fcb2be1834f663463f947f087ed60763037e7536dde66c3b4ca6d248`
 - Ephemeral PGlite harness: `neon/rehearsal-pglite.mjs`
   (PGlite is installed only in a scratch directory; it is not a project
   dependency.)
-- Latest local harness result for the hashes above: **19 pass, 0 fail**.
+- Latest local harness result for the hashes above: **36 pass, 0 fail** (unit tests 34/34).
   Coverage includes migration apply + idempotent re-run, backfill,
   CB-04 edit/schedule-change, RC-28 closed-period immutability and
   direct-history-delete refusal, RC-23 stale-entry rejection,
   old-client `habit_key` compatibility, CB-05 deletion markers and
   stale-upsert rejection, explicit-only source-key re-creation,
   RC-27 deleted-default non-resurrection on re-run, cross-user RLS,
-  and RC-29 rollback refusal/disposable-success paths.
+  RC-29 rollback refusal/disposable-success paths, CB-05 marker
+  retention + old-UUID rejection after recreation and after reset,
+  RC-34 generation-authoritative stale rejection (incl. future-stamped),
+  reset-metadata tamper refusal, CB-06 expected user/generation
+  session binding, and older-reset retry no-op after a newer reset.
+- Reproduce: install `@electric-sql/pglite` in a scratch dir (not a
+  project dependency), copy `neon/rehearsal-pglite.mjs` there, run
+  `REPO=<repo> node rehearsal-pglite.mjs`; expect `36 pass, 0 fail`.
 
 ## Real-Neon rehearsal already completed (2026-12-13)
 

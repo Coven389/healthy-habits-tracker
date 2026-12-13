@@ -173,7 +173,7 @@ test("RC-25: flexible weekly habit is not a daily obligation", () => {
   assert.equal(stats.percent, null);
   assert.equal(stats.flexibleScheduled, 1);
   const s = storeWith(days, [run]);
-  assert.equal(activityStreak(s, "2026-12-11"), 1); // Fri done; Thu flexible-miss breaks? no: anyDone Thu=0 -> missed
+  assert.equal(activityStreak(s, "2026-12-11"), 6); // RC-40: flexible-only misses skip, done days count
 });
 
 test("RC-25: weekly streak uses historical target, paused weeks freeze", () => {
@@ -208,4 +208,27 @@ test("RC-25: goalPercent reads 100 for met flexible target, scheduled reads 43",
   for (const k of ["2026-12-07","2026-12-09","2026-12-11"]) days[k] = { run: true };
   assert.equal(goalPercent([run], days, "2026-12-07", "2026-12-13", 1), 100);
   assert.equal(completionPercent([run], days, "2026-12-07", "2026-12-13"), null);
+});
+
+test("RC-40: goalPercent pause-before-week-end keeps earned completions", () => {
+  let run = makeHabit({ id: "run", name: "Run", createdDate: "2026-12-07" }, "2026-12-07");
+  run = applyScheduleChange(run, { scheduleDays: [0,1,2,3,4,5,6], targetPerWeek: 3 }, "2026-12-07");
+  const days: Store["days"] = {
+    "2026-12-07": { run: true }, "2026-12-08": { run: true }, "2026-12-09": { run: true },
+  };
+  run = applyScheduleChange(run, { state: "paused" }, "2026-12-10");
+  // Mon-Wed active segment: 3 scheduled of 7, target prorated 3*3/7, done 3 capped.
+  assert.equal(goalPercent([run], days, "2026-12-07", "2026-12-13", 1), 100);
+  assert.equal(habitStreak(run, days, 1, "2026-12-13").count, 1);
+});
+
+test("RC-40: goalPercent target change mid-week uses each segment target", () => {
+  let run = makeHabit({ id: "run", name: "Run", createdDate: "2026-12-07" }, "2026-12-07");
+  run = applyScheduleChange(run, { scheduleDays: [0,1,2,3,4,5,6], targetPerWeek: 7 }, "2026-12-07");
+  run = applyScheduleChange(run, { targetPerWeek: 1 }, "2026-12-10");
+  const days: Store["days"] = {
+    "2026-12-07": { run: true }, "2026-12-08": { run: true }, "2026-12-09": { run: true },
+  };
+  // Mon-Wed fixed segment denom 3 done 3; Thu-Sun flexible denom 1*4/7 done 0 => 3/3.57=84
+  assert.equal(goalPercent([run], days, "2026-12-07", "2026-12-13", 1), 84);
 });

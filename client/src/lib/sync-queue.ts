@@ -28,6 +28,9 @@ export interface SyncQueueState {
   ops: SyncOp[];
   lastSyncedAt: string | null;
   lastError: string | null;
+  /** RC-38: set when persisting the queue failed (quota/blocked). Ops
+   * are kept in memory and status must never claim durable/synced. */
+  persistenceError?: string | null;
 }
 
 export const EMPTY_QUEUE: SyncQueueState = {
@@ -111,6 +114,14 @@ export function deriveStatus(
   online: boolean,
 ): SyncStatus {
   const pending = queue.ops.length;
+  if (queue.persistenceError) {
+    return {
+      state: "error",
+      pending,
+      error: queue.persistenceError,
+      lastSyncedAt: queue.lastSyncedAt,
+    };
+  }
   if (pending === 0) {
     return { state: "synced", pending: 0, lastSyncedAt: queue.lastSyncedAt };
   }
@@ -146,44 +157,122 @@ export function opsForUser(ops: SyncOp[], userId: string): SyncOp[] {
 export function dropPreResetOps(
   state: SyncQueueState,
   resetAtIso: string,
+  resetGeneration?: number,
 ): SyncQueueState {
   const cutoff = Date.parse(resetAtIso);
-  if (Number.isNaN(cutoff)) return state;
   return {
     ...state,
-    ops: state.ops.filter(
-      (o) => o.kind === "reset" || Date.parse(o.clientUpdatedAt) > cutoff,
-    ),
+    ops: state.ops.filter((o) => {
+      if (o.kind === "reset") return true;
+      const gen = (o.payload as { resetGeneration?: number } | null)
+        ?.resetGeneration;
+      // Generation is authoritative (RC-34); timestamp is legacy fallback.
+      if (resetGeneration !== undefined && gen !== undefined) {
+        return gen >= resetGeneration;
+      }
+      return Number.isNaN(cutoff) || Date.parse(o.clientUpdatedAt) > cutoff;
+    }),
   };
 }
 
-export function loadQueue(userId: string): SyncQueueState {
-  if (typeof window === "undefined") return { ...EMPTY_QUEUE, ops: [] };
+/** RC-37: canonical-id remap must reach queued ops, not just the store. */
+export function remapQueueOps(
+  state: SyncQueueState,
+  fromId: string,
+  toId: string,
+): SyncQueueState {
+  if (fromId === toId) return state;
+  return {
+    ...state,
+    ops: state.ops.map((o) => {
+      const payload = o.payload as Record<string, unknown> | null;
+      let nextPayload = o.payload;
+      if (payload && typeof payload === "object") {
+        const copy: Record<string, unknown> = { ...payload };
+        if (copy.habitId === fromId) copy.habitId = toId;
+        const habit = copy.habit as { id?: string } | undefined;
+        if (habit && habit.id === fromId) copy.habit = { ...habit, id: toId };
+        nextPayload = copy;
+      }
+      return {
+        ...o,
+        habitId: o.habitId === fromId ? toId : o.habitId,
+        payload: nextPayload,
+      };
+    }),
+  };
+}
+
+/** RC-38: parse persisted queue; corruption is surfaced, never silent. */
+export function parseQueue(raw: string | null): SyncQueueState {
+  if (!raw) return { ...EMPTY_QUEUE, ops: [] };
   try {
-    const raw = window.localStorage.getItem(queueKey(userId));
-    if (!raw) return { ...EMPTY_QUEUE, ops: [] };
     const parsed = JSON.parse(raw) as Partial<SyncQueueState>;
+    if (!Array.isArray(parsed.ops)) throw new Error("queue ops missing");
     return {
-      ops: Array.isArray(parsed.ops) ? parsed.ops : [],
+      ops: parsed.ops,
       lastSyncedAt: parsed.lastSyncedAt ?? null,
       lastError: parsed.lastError ?? null,
+      persistenceError: parsed.persistenceError ?? null,
     };
   } catch {
-    return { ...EMPTY_QUEUE, ops: [] };
+    return {
+      ops: [],
+      lastSyncedAt: null,
+      lastError: "Saved sync queue was unreadable and could not be restored.",
+      persistenceError:
+        "Saved sync queue was unreadable and could not be restored.",
+    };
+  }
+}
+
+const memoryQueues = new Map<string, SyncQueueState>();
+
+export function loadQueue(userId: string): SyncQueueState {
+  const memory = memoryQueues.get(userId);
+  if (memory) return memory;
+  if (typeof window === "undefined") return { ...EMPTY_QUEUE, ops: [] };
+  try {
+    return parseQueue(window.localStorage.getItem(queueKey(userId)));
+  } catch {
+    return {
+      ops: [],
+      lastSyncedAt: null,
+      lastError: "Sync storage is unavailable on this device.",
+      persistenceError: "Sync storage is unavailable on this device.",
+    };
   }
 }
 
 export function saveQueue(userId: string, state: SyncQueueState): boolean {
-  if (typeof window === "undefined") return false;
+  if (typeof window === "undefined") {
+    memoryQueues.set(userId, {
+      ...state,
+      persistenceError:
+        state.persistenceError ??
+        "Sync changes could not be saved on this device.",
+    });
+    return false;
+  }
   try {
-    window.localStorage.setItem(queueKey(userId), JSON.stringify(state));
+    const clean = { ...state, persistenceError: null };
+    window.localStorage.setItem(queueKey(userId), JSON.stringify(clean));
+    memoryQueues.delete(userId);
     return true;
   } catch {
+    // RC-38: keep ops in memory for this session and surface the
+    // failure in status; never claim durable storage.
+    memoryQueues.set(userId, {
+      ...state,
+      persistenceError:
+        "Sync changes could not be saved on this device (storage full or blocked). Keep this tab open and retry.",
+    });
     return false;
   }
 }
 
 export function clearQueue(userId: string) {
+  memoryQueues.delete(userId);
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(queueKey(userId));

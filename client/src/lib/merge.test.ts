@@ -10,8 +10,11 @@ import {
 } from "./merge";
 import {
   deriveStatus,
+  dropPreResetOps,
   enqueueOp,
   orderedOps,
+  parseQueue,
+  remapQueueOps,
   type SyncOp,
 } from "./sync-queue";
 import { storageKey } from "./habits";
@@ -136,7 +139,7 @@ import {
   guestHasMeaningfulData,
   nextStamp,
 } from "./merge";
-import { dropPreResetOps, opsForUser } from "./sync-queue";
+import { opsForUser } from "./sync-queue";
 
 test("RC-33: pristine guest defaults need no consent; real history does", () => {
   const pristine = emptyStore();
@@ -227,7 +230,17 @@ test("RC-35: deterministic LWW — ties, wrong clocks, retries, uncheck", () => 
     "2026-12-13T12:00:00.000Z",
     new Date("2026-12-13T08:00:00.000Z"),
   );
-  assert.ok(Date.parse(stamp) > Date.parse("2026-12-13T12:00:00.000Z"));
+  // RC-35 normalization: stamp caps near now (server clamps future to
+  // server time); the uncheck still wins via clamped tie-to-false.
+  assert.ok(Date.parse(stamp) <= Date.parse("2026-12-13T08:00:01.000Z"));
+  assert.equal(
+    entryWins(
+      { completed: false, updatedAt: stamp },
+      { completed: true, updatedAt: "2026-12-13T12:00:00.000Z" },
+      Date.parse("2026-12-13T08:00:00.000Z"),
+    ),
+    true,
+  );
 });
 
 test("RC-36: queue ops are owner-bound; foreign ops never execute", () => {
@@ -259,4 +272,42 @@ test("RC-34: pre-reset queued ops drop; reset + post-reset ops keep", () => {
   };
   const dropped = dropPreResetOps(state, "2026-12-13T10:00:00.000Z");
   assert.deepEqual(dropped.ops.map((o) => o.kind), ["reset", "habit"]);
+});
+
+test("RC-37: canonical remap updates queued habit/entry/delete ops", () => {
+  const ops: SyncOp[] = [
+    op({ kind: "habit", habitId: "old", payload: { habit: { id: "old" } } }),
+    op({ kind: "entry", habitId: "old", entryDate: "2026-12-13", payload: { habitId: "old" } }),
+    op({ kind: "deleteHabit", habitId: "old", payload: { habitId: "old" } }),
+    op({ kind: "entry", habitId: "other", payload: { habitId: "other" } }),
+  ];
+  const remapped = remapQueueOps(
+    { ops, lastSyncedAt: null, lastError: null }, "old", "canonical");
+  assert.deepEqual(remapped.ops.map((o) => o.habitId),
+    ["canonical", "canonical", "canonical", "other"]);
+  assert.equal((remapped.ops[0].payload as { habit: { id: string } }).habit.id, "canonical");
+  assert.equal((remapped.ops[1].payload as { habitId: string }).habitId, "canonical");
+});
+
+test("RC-38: corrupt queue surfaces error; persistence error never synced", () => {
+  const corrupt = parseQueue("{not json");
+  assert.equal(corrupt.ops.length, 0);
+  assert.ok(corrupt.persistenceError);
+  assert.equal(deriveStatus(corrupt, true).state, "error");
+  const failed = deriveStatus(
+    { ops: [], lastSyncedAt: null, lastError: null,
+      persistenceError: "storage full" }, true);
+  assert.equal(failed.state, "error");
+});
+
+test("RC-34: dropPreResetOps is generation-authoritative", () => {
+  const state = { lastSyncedAt: null, lastError: null, ops: [
+    op({ kind: "entry", habitId: "h", clientUpdatedAt: "2999-01-01T00:00:00Z",
+      payload: { resetGeneration: 0 } }),
+    op({ kind: "entry", habitId: "h", clientUpdatedAt: "2020-01-01T00:00:00Z",
+      payload: { resetGeneration: 1 } }),
+  ]};
+  const kept = dropPreResetOps(state, "2026-12-13T00:00:00Z", 1);
+  assert.equal(kept.ops.length, 1);
+  assert.equal((kept.ops[0].payload as { resetGeneration: number }).resetGeneration, 1);
 });

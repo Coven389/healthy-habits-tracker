@@ -46,6 +46,7 @@ create table if not exists public.habits (
   archived_at     timestamptz,
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now(),
+  reset_generation integer not null default 0,
   check (paused_at is null or archived_at is null),
   unique (user_id, id)
 );
@@ -77,6 +78,8 @@ begin
   end if;
 end $$;
 
+alter table public.habits
+  add column if not exists reset_generation integer not null default 0;
 create unique index if not exists habits_user_source_key_uidx
   on public.habits (user_id, source_key) where source_key is not null;
 create index if not exists habits_user_active_idx
@@ -84,9 +87,10 @@ create index if not exists habits_user_active_idx
 
 -- ---------------------------------------------------------------------------
 -- habit_deletions: durable server-side deletion markers (CB-05). A stale
--- device upserting a deleted habit UUID is rejected; explicit re-creation
--- uses a new UUID and clears the source_key marker. Seeding never
--- resurrects a deleted default (RC-27).
+-- device upserting a deleted habit UUID is rejected FOREVER (account
+-- lifecycle); explicit source-key re-creation uses a new UUID and does
+-- NOT delete markers — UUID protection is separate from source-key
+-- recreation permission. Seeding never resurrects a deleted default.
 -- ---------------------------------------------------------------------------
 create table if not exists public.habit_deletions (
   user_id    text not null,
@@ -127,9 +131,9 @@ begin
     where d.user_id = new.user_id and d.source_key = new.source_key
   ) then
     if coalesce(current_setting('healthy_habits.allow_source_recreate', true), '')
-         = new.source_key then
-      delete from public.habit_deletions
-      where user_id = new.user_id and source_key = new.source_key;
+         in (new.source_key, '*') then
+      -- Permission only: markers (incl. old UUID) are retained (CB-05).
+      null;
     else
       raise exception 'habit_deleted' using errcode = 'check_violation';
     end if;
@@ -292,7 +296,22 @@ alter table public.profiles
   -- guards below reject pre-reset stale uploads from other devices.
   add column if not exists reset_generation integer not null default 0,
   add column if not exists reset_at timestamptz,
-  add column if not exists last_reset_id text;
+  add column if not exists last_reset_id text,
+  add column if not exists settings_reset_generation integer not null default 0;
+
+-- Every reset ever applied (RC-34): retrying ANY prior reset id is a
+-- no-op, not just the most recent. Select-own only for clients.
+create table if not exists public.account_resets (
+  user_id text not null,
+  reset_id text not null,
+  reset_generation integer not null,
+  reset_at timestamptz not null default now(),
+  primary key (user_id, reset_id)
+);
+insert into public.account_resets (user_id, reset_id, reset_generation, reset_at)
+select user_id, last_reset_id, reset_generation, coalesce(reset_at, now())
+from public.profiles where last_reset_id is not null
+on conflict (user_id, reset_id) do nothing;
 
 -- ---------------------------------------------------------------------------
 -- Seed the 7 defaults for every existing user (profiles ∪ entry owners).
@@ -391,6 +410,8 @@ create trigger profiles_seed_default_habits
 -- habit_key nullable for old clients (CB-03 contract step is Phase 1.1).
 -- ---------------------------------------------------------------------------
 alter table public.habit_entries add column if not exists habit_id uuid;
+alter table public.habit_entries
+  add column if not exists reset_generation integer not null default 0;
 
 update public.habit_entries e
 set habit_id = h.id
@@ -487,7 +508,7 @@ begin
   end if;
   -- RC-35: wrong device clocks must not win forever; clamp far-future
   -- stamps to server time (5-minute skew allowance).
-  if new.updated_at > now() + interval '5 minutes' then
+  if new.updated_at > now() then
     new.updated_at := now();
   end if;
   if tg_op = 'UPDATE' then
@@ -569,16 +590,18 @@ create constraint trigger habit_history_continuity_history
 -- ---------------------------------------------------------------------------
 create or replace function public.account_reset_guard()
 returns trigger language plpgsql set search_path = '' as $$
-declare
-  v_reset_at timestamptz;
+declare v_gen integer;
 begin
+  select coalesce(reset_generation,0) into v_gen from public.profiles
+  where user_id = new.user_id;
+  v_gen := coalesce(v_gen, 0);
   if coalesce(current_setting('healthy_habits.allow_pre_reset', true), '') = '1' then
+    -- Explicit consented guest import: adopt current generation, keep
+    -- original timestamps (no cutoff lifting).
+    new.reset_generation := v_gen;
     return new;
   end if;
-  select reset_at into v_reset_at from public.profiles
-  where user_id = new.user_id;
-  if v_reset_at is not null
-     and coalesce(new.updated_at, now()) < v_reset_at then
+  if coalesce(new.reset_generation, 0) <> v_gen then
     raise exception 'account_reset' using errcode = 'check_violation';
   end if;
   return new;
@@ -595,11 +618,23 @@ create trigger habit_entries_account_reset_guard
 create or replace function public.profiles_reset_guard()
 returns trigger language plpgsql set search_path = '' as $$
 begin
-  -- Stale settings writes stamped before the reset are rejected; the
-  -- reset RPC itself increments the generation and is exempt.
-  if old.reset_at is not null
-     and new.reset_generation = old.reset_generation
-     and coalesce(new.updated_at, now()) <= old.reset_at then
+  if coalesce(current_setting('healthy_habits.reset_rpc', true), '') = '1' then
+    return new;
+  end if;
+  -- Reset metadata is server-owned: ordinary profile writes cannot
+  -- change generation/reset_at/last_reset_id (RC-34).
+  if (new.reset_generation, new.reset_at, new.last_reset_id)
+       is distinct from (old.reset_generation, old.reset_at, old.last_reset_id) then
+    raise exception 'account_reset metadata is server-owned'
+      using errcode = 'check_violation';
+  end if;
+  -- Settings writes must declare the generation they were made under;
+  -- a PATCH omitting it is also caught by its pre-reset stamp.
+  if coalesce(new.settings_reset_generation,0) <> coalesce(old.reset_generation,0)
+     or (old.reset_at is not null
+         and coalesce(new.updated_at, now()) <= old.reset_at
+         and (new.week_start, new.daily_goal, new.timezone)
+             is distinct from (old.week_start, old.daily_goal, old.timezone)) then
     raise exception 'account_reset' using errcode = 'check_violation';
   end if;
   return new;
@@ -614,15 +649,20 @@ create or replace function public.seed_defaults_for_user(p_user text)
 returns void language plpgsql security definer set search_path = '' as $$
 declare
   active_count integer;
+  v_gen integer;
 begin
   perform pg_advisory_xact_lock(hashtext('habits-max:' || p_user));
+  -- Reset reseed is explicit recreation: retained deletion markers for
+  -- old UUIDs stay, source-key permission granted for this seed only.
+  perform set_config('healthy_habits.allow_source_recreate', '*', true);
+  select coalesce(reset_generation,0) into v_gen from public.profiles where user_id=p_user;
   select count(*) into active_count from public.habits
   where user_id = p_user and paused_at is null and archived_at is null;
   insert into public.habits
     (user_id, name, description, icon, color, category, source, source_key,
-     schedule_days, target_per_week, time_of_day, sort_order)
+     schedule_days, target_per_week, time_of_day, sort_order, reset_generation)
   select p_user, d.name, d.description, d.icon, d.color, d.category,
-         'default', d.source_key, '{0,1,2,3,4,5,6}', 7, d.time_of_day, d.sort_order
+         'default', d.source_key, '{0,1,2,3,4,5,6}', 7, d.time_of_day, d.sort_order, coalesce(v_gen,0)
   from (values
     ('water','Drink water','Have a full glass of water to stay hydrated.','droplets','blue','Body','08:00'::time,0),
     ('move','Move your body','Walk, stretch, dance, or exercise for at least 20 minutes.','footprints','green','Body','09:00'::time,1),
@@ -647,19 +687,24 @@ begin
       select 1 from public.habit_schedule_history hh where hh.habit_id = h.id);
 end $$;
 
--- Idempotent account reset: same p_reset_id returns the recorded
--- result without deleting post-reset data (lost-ack retry safety).
-create or replace function public.reset_account_history(p_reset_id text)
+-- Idempotent account reset (RC-34/CB-06): server compares expected
+-- account + generation with the authenticated JWT session; ANY prior
+-- reset id retry is a no-op via account_resets. Deletion markers are
+-- retained (old UUIDs stay invalid); reseeded defaults get new UUIDs.
+drop function if exists public.reset_account_history(text);
+create or replace function public.reset_account_history(
+  p_reset_id text, p_expected_user text, p_expected_generation integer)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_user text := coalesce(
     nullif(current_setting('request.jwt.claim.sub', true), ''),
     nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub');
   v_profile public.profiles;
+  v_prior public.account_resets;
   v_now timestamptz := now();
 begin
-  if v_user is null then
-    raise exception 'reset requires an authenticated user';
+  if v_user is null or p_expected_user is distinct from v_user then
+    raise exception 'reset session mismatch' using errcode = 'check_violation';
   end if;
   if p_reset_id is null or length(p_reset_id) < 8 then
     raise exception 'reset id required';
@@ -669,23 +714,31 @@ begin
   on conflict (user_id) do nothing;
   select * into v_profile from public.profiles
   where user_id = v_user for update;
-  if v_profile.last_reset_id = p_reset_id then
+  select * into v_prior from public.account_resets
+  where user_id = v_user and reset_id = p_reset_id;
+  if found then
     return jsonb_build_object(
-      'reset_generation', v_profile.reset_generation,
-      'reset_at', v_profile.reset_at, 'already_applied', true);
+      'reset_generation', v_prior.reset_generation,
+      'reset_at', v_prior.reset_at, 'already_applied', true);
   end if;
+  if coalesce(p_expected_generation,-1) <> coalesce(v_profile.reset_generation,0) then
+    raise exception 'account_reset generation mismatch'
+      using errcode = 'check_violation';
+  end if;
+  perform set_config('healthy_habits.reset_rpc', '1', true);
   delete from public.habit_entries where user_id = v_user;
   delete from public.habits where user_id = v_user;
-  -- Fresh start: clear deletion markers; the reset_at guard (not the
-  -- markers) is what blocks pre-reset stale uploads from here on.
-  delete from public.habit_deletions where user_id = v_user;
+  -- habit_deletions retained on purpose (CB-05 permanent UUID invalidity).
   update public.profiles set
     week_start = 1, daily_goal = null,
     reset_generation = reset_generation + 1,
+    settings_reset_generation = reset_generation + 1,
     reset_at = v_now, last_reset_id = p_reset_id,
     updated_at = v_now
   where user_id = v_user
   returning * into v_profile;
+  insert into public.account_resets (user_id, reset_id, reset_generation, reset_at)
+  values (v_user, p_reset_id, v_profile.reset_generation, v_now);
   perform public.seed_defaults_for_user(v_user);
   return jsonb_build_object(
     'reset_generation', v_profile.reset_generation,
@@ -694,8 +747,8 @@ end $$;
 revoke all on function public.account_reset_guard() from public, anonymous, authenticated;
 revoke all on function public.profiles_reset_guard() from public, anonymous, authenticated;
 revoke all on function public.seed_defaults_for_user(text) from public, anonymous, authenticated;
-revoke all on function public.reset_account_history(text) from public, anonymous;
-grant execute on function public.reset_account_history(text) to authenticated;
+revoke all on function public.reset_account_history(text, text, integer) from public, anonymous;
+grant execute on function public.reset_account_history(text, text, integer) to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Privileges + RLS: authenticated only, own-row, plus entry ownership
@@ -706,6 +759,8 @@ grant select, insert, update, delete on public.habit_schedule_history to authent
 -- Deletion markers: clients read them (merge purge) and may clear their
 -- own on explicit re-creation; inserts happen only via the definer trigger.
 grant select on public.habit_deletions to authenticated;
+grant select on public.account_resets to authenticated;
+revoke all on public.account_resets from anonymous;
 revoke all on public.habits from anonymous;
 revoke all on public.habit_schedule_history from anonymous;
 revoke all on public.habit_deletions from anonymous;
@@ -724,13 +779,16 @@ revoke all on function public.habit_entries_lww_guard() from public, anonymous, 
 alter table public.habits enable row level security;
 alter table public.habit_schedule_history enable row level security;
 alter table public.habit_deletions enable row level security;
+alter table public.account_resets enable row level security;
+drop policy if exists "account_resets_select_own" on public.account_resets;
+create policy "account_resets_select_own" on public.account_resets
+  for select to authenticated using ((select auth.user_id()) = user_id);
 
 drop policy if exists "habit_deletions_select_own" on public.habit_deletions;
 drop policy if exists "habit_deletions_delete_own" on public.habit_deletions;
 create policy "habit_deletions_select_own" on public.habit_deletions
   for select to authenticated using ((select auth.user_id()) = user_id);
-create policy "habit_deletions_delete_own" on public.habit_deletions
-  for delete to authenticated using ((select auth.user_id()) = user_id);
+-- No delete policy: markers are permanent (CB-05).
 
 drop policy if exists "habits_select_own" on public.habits;
 drop policy if exists "habits_insert_own" on public.habits;
@@ -795,10 +853,14 @@ create policy "habit_entries_update_own" on public.habit_entries
 -- paths, never merge/seed/sync replay (CB-05).
 drop function if exists public.upsert_habit_with_history(jsonb, jsonb);
 drop function if exists public.upsert_habit_with_history(jsonb, jsonb, boolean);
+drop function if exists public.upsert_habit_with_history(jsonb, jsonb, boolean, boolean);
+drop function if exists public.upsert_habit_with_history(jsonb, jsonb, boolean, boolean, text, integer);
 create or replace function public.upsert_habit_with_history(
   p_habit jsonb, p_history jsonb,
   p_allow_source_recreate boolean default false,
-  p_allow_pre_reset boolean default false)
+  p_allow_pre_reset boolean default false,
+  p_expected_user text default null,
+  p_expected_generation integer default null)
 returns uuid language plpgsql security invoker set search_path = '' as $$
 declare
   v_user text := coalesce(
@@ -810,9 +872,18 @@ declare
   v_paused timestamptz;
   v_archived timestamptz;
 begin
-  if v_user is null or h.user_id is distinct from v_user then
+  if v_user is null or h.user_id is distinct from v_user
+     or (p_expected_user is not null and p_expected_user is distinct from v_user) then
     raise exception 'habit user_id must match authenticated user';
   end if;
+  -- RC-34: generation is server-validated, never device timestamps.
+  if not p_allow_pre_reset and p_expected_generation is not null
+     and p_expected_generation <> coalesce(
+       (select reset_generation from public.profiles where user_id=v_user),0) then
+    raise exception 'account_reset' using errcode = 'check_violation';
+  end if;
+  h.reset_generation := coalesce(
+    (select reset_generation from public.profiles where user_id=v_user),0);
   if p_history is null or jsonb_typeof(p_history) <> 'array'
      or jsonb_array_length(p_history) = 0 then
     raise exception 'habit history must be a non-empty array';
@@ -835,12 +906,13 @@ begin
   perform pg_advisory_xact_lock(hashtext('habits-max:' || v_user));
   perform pg_advisory_xact_lock(hashtext('habit-history:' || h.id::text));
 
-  -- RC-34: pre-reset stale definitions are rejected outright (not
-  -- canonicalized onto reseeded defaults).
-  if not p_allow_pre_reset and exists (
-    select 1 from public.profiles p
-    where p.user_id = v_user and p.reset_at is not null
-      and coalesce(h.updated_at, now()) < p.reset_at) then
+  -- Pre-reset stale definitions carry old reset_generation in payload;
+  -- trigger + expected-generation check reject them (RC-34). If caller
+  -- omitted expected generation, payload generation is validated by
+  -- the guard trigger against current generation: force mismatch check:
+  if not p_allow_pre_reset and p_expected_generation is null
+     and coalesce((p_habit->>'reset_generation')::integer,0) <>
+         coalesce((select reset_generation from public.profiles where user_id=v_user),0) then
     raise exception 'account_reset' using errcode = 'check_violation';
   end if;
 
@@ -858,7 +930,7 @@ begin
     perform set_config('healthy_habits.allow_pre_reset', '1', true);
   end if;
   -- RC-35: clamp far-future device-clock stamps.
-  if h.updated_at > now() + interval '5 minutes' then
+  if h.updated_at > now() then
     h.updated_at := now();
   end if;
 
@@ -895,7 +967,7 @@ begin
   insert into public.habits
     (id, user_id, name, description, icon, color, category, source,
      source_key, schedule_days, target_per_week, time_of_day, sort_order,
-     paused_at, archived_at, created_at, updated_at)
+     paused_at, archived_at, created_at, updated_at, reset_generation)
   values
     (coalesce(h.id, gen_random_uuid()), h.user_id, h.name,
      coalesce(h.description, ''), coalesce(h.icon, 'sparkles'),
@@ -904,14 +976,14 @@ begin
      coalesce(h.schedule_days, '{0,1,2,3,4,5,6}'),
      coalesce(h.target_per_week, 7), h.time_of_day,
      coalesce(h.sort_order, 0), v_paused, v_archived,
-     coalesce(h.created_at, now()), coalesce(h.updated_at, now()))
+     coalesce(h.created_at, now()), coalesce(h.updated_at, now()), h.reset_generation)
   on conflict (id) do update set
     name = excluded.name, description = excluded.description,
     icon = excluded.icon, color = excluded.color, category = excluded.category,
     schedule_days = excluded.schedule_days, target_per_week = excluded.target_per_week,
     time_of_day = excluded.time_of_day, sort_order = excluded.sort_order,
     paused_at = excluded.paused_at, archived_at = excluded.archived_at,
-    updated_at = excluded.updated_at
+    updated_at = excluded.updated_at, reset_generation = excluded.reset_generation
   where public.habits.user_id = v_user;
 
   -- CB-04: update existing periods first (closes/shrinks), then insert
@@ -940,8 +1012,8 @@ begin
 
   return h.id;
 end $$;
-revoke all on function public.upsert_habit_with_history(jsonb, jsonb, boolean, boolean) from public, anonymous;
-grant execute on function public.upsert_habit_with_history(jsonb, jsonb, boolean, boolean) to authenticated;
+revoke all on function public.upsert_habit_with_history(jsonb, jsonb, boolean, boolean, text, integer) from public, anonymous;
+grant execute on function public.upsert_habit_with_history(jsonb, jsonb, boolean, boolean, text, integer) to authenticated;
 
 commit;
 

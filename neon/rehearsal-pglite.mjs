@@ -78,7 +78,7 @@ const histJson = (rows) => JSON.stringify(rows.map((h) => ({
 })));
 
 // CB-04: edit without schedule change, then change schedule.
-await query(`select upsert_habit_with_history($1::jsonb,$2::jsonb)`,
+await query(`select upsert_habit_with_history($1::jsonb,$2::jsonb,false,false,'user-a',0)`,
   [habitJson({ name: "Drink more water" }), histJson(hist)]);
 check("CB-04 edit same schedule succeeds",
   (await query(`select name from habits where id=$1`, [water.id]))[0].name === "Drink more water");
@@ -87,7 +87,7 @@ const closed = { ...hist[0], effective_until: today };
 const open = { ...hist[0], effective_from: today, effective_until: null,
   schedule_days: [1,3,5], target_per_week: 3 };
 if (dateStr(hist[0].effective_from) < today) {
-  await query(`select upsert_habit_with_history($1::jsonb,$2::jsonb)`,
+  await query(`select upsert_habit_with_history($1::jsonb,$2::jsonb,false,false,'user-a',0)`,
     [habitJson({ schedule_days: [1,3,5], target_per_week: 3,
       updated_at: new Date(Date.now() + 120000).toISOString() }),
      histJson([closed, open])]);
@@ -128,24 +128,31 @@ await query(`delete from habits where id=$1`, [sleep.id]);
 check("CB-05 deletion marker recorded",
   (await query(`select count(*)::int c from habit_deletions where habit_id=$1`, [sleep.id]))[0].c === 1);
 await expectFail(db, "CB-05 stale upsert rejected", () =>
-  query(`select upsert_habit_with_history($1::jsonb,$2::jsonb)`,
+  query(`select upsert_habit_with_history($1::jsonb,$2::jsonb,false,false,'user-a',0)`,
     [JSON.stringify({ ...sleep, schedule_days: [0,1,2,3,4,5,6], target_per_week: 7,
        updated_at: new Date(Date.now() + 180000).toISOString() }),
      histJson(sleepHist)]), "habit_deleted");
 const newId = crypto.randomUUID();
 await expectFail(db, "CB-05 source recreate without explicit flag rejected", () =>
-  query(`select upsert_habit_with_history($1::jsonb,$2::jsonb)`,
+  query(`select upsert_habit_with_history($1::jsonb,$2::jsonb,false,false,'user-a',0)`,
     [JSON.stringify({ ...sleep, id: newId, schedule_days: [0,1,2,3,4,5,6], target_per_week: 7 }),
      JSON.stringify([{ user_id: "user-a", habit_id: newId, effective_from: today,
        effective_until: null, schedule_days: [0,1,2,3,4,5,6], target_per_week: 7, state: "active" }])]),
   "habit_deleted");
-await query(`select upsert_habit_with_history($1::jsonb,$2::jsonb,true)`,
+await query(`select upsert_habit_with_history($1::jsonb,$2::jsonb,true,false,'user-a',0)`,
   [JSON.stringify({ ...sleep, id: newId, schedule_days: [0,1,2,3,4,5,6], target_per_week: 7,
      created_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
    JSON.stringify([{ user_id: "user-a", habit_id: newId, effective_from: today,
      effective_until: null, schedule_days: [0,1,2,3,4,5,6], target_per_week: 7, state: "active" }])]);
 check("CB-05 explicit recreate with flag + new UUID allowed",
   (await query(`select count(*)::int c from habits where id=$1`, [newId]))[0].c === 1);
+check("CB-05 old UUID marker retained after recreation",
+  (await query(`select count(*)::int c from habit_deletions where habit_id=$1`, [sleep.id]))[0].c === 1);
+await expectFail(db, "CB-05 outdated write to old UUID after recreation rejected", () =>
+  query(`select upsert_habit_with_history($1::jsonb,$2::jsonb,true,false,'user-a',0)`,
+    [JSON.stringify({ ...sleep, schedule_days: [0,1,2,3,4,5,6], target_per_week: 7,
+       updated_at: new Date(Date.now() + 240000).toISOString() }),
+     histJson(sleepHist)]), "habit_deleted");
 
 // RC-27: deleted default not resurrected by migration re-run / seeding.
 const learn = (await query(`select * from habits where source_key='learn'`))[0];
@@ -183,13 +190,13 @@ check("RC-35 identical-stamp tie resolves to false, retry is no-op",
 // RC-34: account reset generation + stale-upload guards + idempotency.
 const preResetHabit = waterNow;
 const reset1 = (await query(
-  `select reset_account_history('reset-test-0001') as r`))[0].r;
+  `select reset_account_history('reset-test-0001','user-a',0) as r`))[0].r;
 check("RC-34 reset bumps generation and reseeds defaults",
   reset1.reset_generation === 1 &&
   (await query(`select count(*)::int c from habits`))[0].c === 7 &&
   (await query(`select count(*)::int c from habit_entries`))[0].c === 0);
 await expectFail(db, "RC-34 pre-reset stale habit upsert rejected", () =>
-  query(`select upsert_habit_with_history($1::jsonb,$2::jsonb)`,
+  query(`select upsert_habit_with_history($1::jsonb,$2::jsonb,false,false,'user-a',0)`,
     [JSON.stringify({ ...preResetHabit, schedule_days: [0,1,2,3,4,5,6],
        target_per_week: 7, updated_at: "2026-12-01T00:00:00.000Z" }),
      JSON.stringify([{ user_id: "user-a", habit_id: preResetHabit.id,
@@ -200,18 +207,44 @@ await expectFail(db, "RC-34 pre-reset stale entry rejected", () =>
   query(`insert into habit_entries(user_id,habit_key,entry_date,completed,updated_at)
          values ('user-a','water','2026-12-01',true,'2026-12-01T00:00:00Z')`),
   "account_reset");
-await query(`insert into habit_entries(user_id,habit_key,entry_date,completed,updated_at)
-  values ('user-a','water',$1,true,now())`, [today]);
+await query(`insert into habit_entries(user_id,habit_key,entry_date,completed,updated_at,reset_generation)
+  values ('user-a','water',$1,true,now(),1)`, [today]);
 check("RC-34 post-reset entry accepted",
   (await query(`select count(*)::int c from habit_entries`))[0].c === 1);
 const resetRetry = (await query(
-  `select reset_account_history('reset-test-0001') as r`))[0].r;
+  `select reset_account_history('reset-test-0001','user-a',0) as r`))[0].r;
 check("RC-34 reset retry idempotent, post-reset data preserved",
   resetRetry.already_applied === true && resetRetry.reset_generation === 1 &&
   (await query(`select count(*)::int c from habit_entries`))[0].c === 1);
 await expectFail(db, "RC-34 stale settings write rejected", () =>
   query(`update profiles set week_start=0, updated_at='2026-12-01T00:00:00Z'
          where user_id='user-a'`), "account_reset");
+// Generation, not timestamps: future-stamped pre-reset entry still rejected.
+await expectFail(db, "RC-34 future-stamped gen-0 entry rejected post-reset", () =>
+  query(`insert into habit_entries(user_id,habit_key,entry_date,completed,updated_at,reset_generation)
+         values ('user-a','water','2026-12-02',true,now()+interval '1 day',0)`),
+  "account_reset");
+await expectFail(db, "RC-34 reset metadata tamper rejected", () =>
+  query(`update profiles set reset_generation=99 where user_id='user-a'`),
+  "server-owned");
+await expectFail(db, "CB-06 reset wrong expected user rejected", () =>
+  query(`select reset_account_history('reset-test-0002','user-b',1)`),
+  "session mismatch");
+await expectFail(db, "CB-06 reset wrong expected generation rejected", () =>
+  query(`select reset_account_history('reset-test-0002','user-a',0)`),
+  "generation mismatch");
+check("CB-05 deletion markers retained through reset",
+  (await query(`select count(*)::int c from habit_deletions where habit_id=$1`, [sleep.id]))[0].c === 1);
+const reset2 = (await query(
+  `select reset_account_history('reset-test-0002','user-a',1) as r`))[0].r;
+check("RC-34 second reset applies at generation 2", reset2.reset_generation === 2);
+await query(`insert into habit_entries(user_id,habit_key,entry_date,completed,updated_at,reset_generation)
+  values ('user-a','water',$1,true,now(),2)`, [today]);
+const oldRetry = (await query(
+  `select reset_account_history('reset-test-0001','user-a',0) as r`))[0].r;
+check("RC-34 retrying older reset after newer is no-op",
+  oldRetry.already_applied === true && oldRetry.reset_generation === 1 &&
+  (await query(`select count(*)::int c from habit_entries`))[0].c === 1);
 
 // Cross-user isolation.
 await asUser(db, "user-b");

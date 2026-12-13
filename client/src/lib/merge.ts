@@ -118,9 +118,11 @@ export function nextStamp(
   now: Date = new Date(),
 ): string {
   const prev = previous ? Date.parse(previous) : NaN;
+  // Cap at now: server clamps future stamps to server time (RC-35),
+  // so a future local stamp would only create a tie the false side wins.
   const t = Number.isNaN(prev)
     ? now.getTime()
-    : Math.max(now.getTime(), prev + 1);
+    : Math.min(Math.max(now.getTime(), prev + 1), now.getTime() + 1000);
   return new Date(t).toISOString();
 }
 

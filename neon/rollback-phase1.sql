@@ -30,7 +30,7 @@ begin
   if to_regclass('public.habits') is null then
     return;
   end if;
-  lock table public.habits, public.habit_schedule_history, public.habit_deletions
+  lock table public.habits, public.habit_schedule_history, public.habit_deletions, public.account_resets
     in access exclusive mode;
   if coalesce(current_setting('healthy_habits.allow_destructive_rollback', true), '')
        <> 'disposable' then
@@ -102,6 +102,7 @@ alter table public.habit_entries
   drop constraint if exists habit_entries_habit_owner_fk,
   drop constraint if exists habit_entries_user_habit_date_key;
 alter table public.habit_entries drop column if exists habit_id;
+alter table public.habit_entries drop column if exists reset_generation;
 alter table public.habit_entries alter column habit_key set not null;
 do $$
 begin
@@ -116,6 +117,7 @@ begin
 end $$;
 drop table if exists public.habit_schedule_history;
 drop table if exists public.habit_deletions;
+drop table if exists public.account_resets;
 drop table if exists public.habits;
 alter table public.profiles
   drop column if exists week_start,
@@ -123,12 +125,15 @@ alter table public.profiles
   drop column if exists timezone,
   drop column if exists reset_generation,
   drop column if exists reset_at,
-  drop column if exists last_reset_id;
+  drop column if exists last_reset_id,
+  drop column if exists settings_reset_generation;
 drop function if exists public.reset_account_history(text);
+drop function if exists public.reset_account_history(text, text, integer);
 drop function if exists public.seed_defaults_for_user(text);
 drop function if exists public.account_reset_guard();
 drop function if exists public.profiles_reset_guard();
 drop function if exists public.upsert_habit_with_history(jsonb, jsonb, boolean, boolean);
+drop function if exists public.upsert_habit_with_history(jsonb, jsonb, boolean, boolean, text, integer);
 drop function if exists public.upsert_habit_with_history(jsonb, jsonb, boolean);
 drop function if exists public.upsert_habit_with_history(jsonb, jsonb);
 drop function if exists public.habits_identity_immutable();

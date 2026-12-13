@@ -133,6 +133,11 @@ export default function Home() {
               {stats.done >= goal ? " — goal reached, well done!" : ""}
             </p>
           )}
+        </div>
+
+        <div className="mt-6">
+          <HabitList />
+        </div>
           {(streak > 0 || fullStreak > 0) && (
             <p className="mt-2 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
               {streak > 0 && (
@@ -144,11 +149,7 @@ export default function Home() {
               {fullStreak > 0 && <span>{fullStreak} full days</span>}
             </p>
           )}
-        </div>
 
-        <div className="mt-6">
-          <HabitList />
-        </div>
       </section>
 
       <section

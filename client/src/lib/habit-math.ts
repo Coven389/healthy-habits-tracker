@@ -133,10 +133,10 @@ export function activityStreak(store: Store, today: DateKey = todayKey()): numbe
     store.habits,
     store.days,
     (s) =>
-      s.scheduled + s.flexibleScheduled === 0
-        ? "skip"
-        : s.anyDone >= 1
-          ? "met"
+      s.anyDone >= 1
+        ? "met"
+        : s.scheduled === 0
+          ? "skip" // rest/flexible-only: weekly target judges, not the day
           : "missed",
     today,
   );
@@ -181,10 +181,10 @@ export function bestActivityStreak(store: Store, today: DateKey = todayKey()): n
     store.habits,
     store.days,
     (s) =>
-      s.scheduled + s.flexibleScheduled === 0
-        ? "skip"
-        : s.anyDone >= 1
-          ? "met"
+      s.anyDone >= 1
+        ? "met"
+        : s.scheduled === 0
+          ? "skip" // rest/flexible-only: weekly target judges, not the day
           : "missed",
     today,
   );
@@ -227,8 +227,17 @@ export function habitStreak(
   while (week >= addDays(habit.createdDate, -6)) {
     // Historical target: judge each week by the period in force at its
     // end (or today for the current week), never today's target (RC-25).
-    const judgeDay = addDays(week, 6) <= today ? addDays(week, 6) : today;
-    const weekPeriod = periodOn(habit, judgeDay);
+    // RC-40: judge by the last ACTIVE period overlapping this week, so
+    // completing the target then pausing before week-end still counts.
+    const weekEnd = addDays(week, 6) <= today ? addDays(week, 6) : today;
+    const weekPeriod = [...habit.history]
+      .reverse()
+      .find(
+        (p) =>
+          p.state === "active" &&
+          p.effectiveFrom <= weekEnd &&
+          (p.effectiveUntil === null || p.effectiveUntil > week),
+      );
     if (!weekPeriod || weekPeriod.state !== "active") {
       // Paused/archived/pre-creation week: frozen, neither extends nor breaks.
       if (week <= habit.createdDate) break;
@@ -304,24 +313,38 @@ export function goalPercent(
       const weekEnd = addDays(week, 6);
       const segStart = start > week ? start : week;
       const segEnd = end < weekEnd ? end : weekEnd;
-      const judgeDay = segEnd;
-      const period = periodOn(habit, judgeDay);
-      if (period && period.state === "active") {
-        const fullWeekScheduled = dateRange(week, weekEnd).filter((k) =>
+      // RC-40: split the segment at schedule/state period boundaries so
+      // each sub-segment is judged by the target in force then (pausing
+      // before week-end cannot erase completions already earned).
+      const bounds = new Set<DateKey>([segStart, addDays(segEnd, 1)]);
+      for (const p of habit.history) {
+        if (p.effectiveFrom > segStart && p.effectiveFrom <= segEnd)
+          bounds.add(p.effectiveFrom);
+        if (
+          p.effectiveUntil &&
+          p.effectiveUntil > segStart &&
+          p.effectiveUntil <= segEnd
+        )
+          bounds.add(p.effectiveUntil);
+      }
+      const sorted = Array.from(bounds).sort();
+      for (let i = 0; i + 1 < sorted.length; i += 1) {
+        const subStart = sorted[i];
+        const subEnd = addDays(sorted[i + 1], -1);
+        const period = periodOn(habit, subStart);
+        if (!period || period.state !== "active") continue;
+        const segScheduled = dateRange(subStart, subEnd).filter((k) =>
           isScheduledOn(habit, k),
         ).length;
-        const segScheduled = dateRange(segStart, segEnd).filter((k) =>
-          isScheduledOn(habit, k),
+        if (segScheduled === 0) continue;
+        const fullWeekScheduled = period.scheduleDays.length;
+        const target = Math.min(period.targetPerWeek, fullWeekScheduled);
+        const denom = target * (segScheduled / fullWeekScheduled);
+        const done = dateRange(subStart, subEnd).filter(
+          (k) => days[k]?.[habit.id],
         ).length;
-        if (fullWeekScheduled > 0 && segScheduled > 0) {
-          const target = Math.min(period.targetPerWeek, fullWeekScheduled);
-          const denom = target * (segScheduled / fullWeekScheduled);
-          const done = dateRange(segStart, segEnd).filter(
-            (k) => days[k]?.[habit.id],
-          ).length;
-          denominator += denom;
-          numerator += Math.min(done, denom);
-        }
+        denominator += denom;
+        numerator += Math.min(done, denom);
       }
       week = addDays(week, 7);
     }

@@ -42,15 +42,21 @@ function HabitRow({
           "border-[#E5BA55] bg-[#E5BA55]/20 shadow-[inset_4px_0_0_#E5BA55]",
       )}
     >
-      <Checkbox
-        id={`habit-${habit.id}`}
-        checked={done}
-        disabled={!scheduledToday}
-        onCheckedChange={() => toggleHabit(habit.id)}
-        className="mt-0.5 h-7 w-7 shrink-0 rounded-lg border-2"
-        data-testid={`checkbox-${habit.sourceKey ?? habit.id}`}
+      <label
+        htmlFor={`habit-${habit.id}`}
+        className="flex min-h-11 min-w-11 shrink-0 cursor-pointer items-start justify-center pt-1.5"
         aria-label={`Mark ${habit.name} done today`}
-      />
+      >
+        <Checkbox
+          id={`habit-${habit.id}`}
+          checked={done}
+          disabled={!scheduledToday}
+          onCheckedChange={() => toggleHabit(habit.id)}
+          className="h-7 w-7 shrink-0 rounded-lg border-2"
+          data-testid={`checkbox-${habit.sourceKey ?? habit.id}`}
+          aria-label={`Mark ${habit.name} done today`}
+        />
+      </label>
       <label
         htmlFor={`habit-${habit.id}`}
         className={cn(
