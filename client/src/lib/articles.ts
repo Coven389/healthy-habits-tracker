@@ -326,8 +326,28 @@ export function articleOfTheDay(date = new Date()): Article {
 
 /* ---------- Saved / read state (localStorage, on-device only) ---------- */
 
-const SAVED_KEY = "hht-saved-articles";
-const READ_KEY = "hht-read-articles";
+// CB-06: saved/read state is namespaced per identity (guest vs account),
+// like the habit store. Legacy global keys migrate into the guest namespace.
+import { storeNamespace } from "./habits";
+const savedKey = () =>
+  `hht-saved-articles:${storeNamespace() ?? "guest"}`;
+const readKey = () => `hht-read-articles:${storeNamespace() ?? "guest"}`;
+function migrateLegacyKeys() {
+  try {
+    for (const [legacy, next] of [
+      ["hht-saved-articles", "hht-saved-articles:guest"],
+      ["hht-read-articles", "hht-read-articles:guest"],
+    ] as const) {
+      const value = window.localStorage.getItem(legacy);
+      if (value !== null && window.localStorage.getItem(next) === null) {
+        window.localStorage.setItem(next, value);
+      }
+      if (value !== null) window.localStorage.removeItem(legacy);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 function loadSlugs(key: string): string[] {
   try {
@@ -350,11 +370,13 @@ function storeSlugs(key: string, slugs: string[]) {
 }
 
 export function loadSavedSlugs(): string[] {
-  return loadSlugs(SAVED_KEY);
+  migrateLegacyKeys();
+  return loadSlugs(savedKey());
 }
 
 export function loadReadSlugs(): string[] {
-  return loadSlugs(READ_KEY);
+  migrateLegacyKeys();
+  return loadSlugs(readKey());
 }
 
 export function toggleSavedSlug(slug: string): string[] {
@@ -362,7 +384,7 @@ export function toggleSavedSlug(slug: string): string[] {
   const next = current.includes(slug)
     ? current.filter((s) => s !== slug)
     : [...current, slug];
-  storeSlugs(SAVED_KEY, next);
+  storeSlugs(savedKey(), next);
   return next;
 }
 
@@ -371,7 +393,7 @@ export function toggleReadSlug(slug: string): string[] {
   const next = current.includes(slug)
     ? current.filter((s) => s !== slug)
     : [...current, slug];
-  storeSlugs(READ_KEY, next);
+  storeSlugs(readKey(), next);
   return next;
 }
 

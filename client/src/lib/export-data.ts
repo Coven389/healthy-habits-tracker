@@ -21,7 +21,16 @@ export function exportJson(store: Store): string {
         createdDate: h.createdDate,
         scheduleHistory: h.history,
       })),
-      days: store.days,
+      days: Object.fromEntries(
+        Object.entries(store.days).map(([date, day]) => [
+          date,
+          Object.fromEntries(
+            Object.entries(day).filter(([id]) =>
+              store.habits.some((h) => h.id === id),
+            ),
+          ),
+        ]),
+      ),
     },
     null,
     2,
@@ -33,9 +42,15 @@ export function exportCsv(store: Store): string {
   const rows = ["date,habit,completed"];
   for (const date of Object.keys(store.days).sort()) {
     for (const [habitId, done] of Object.entries(store.days[date])) {
+      // RC-30: orphaned entries for deleted habits never export.
+      if (!nameById.has(habitId)) continue;
       // RC-14: neutralize spreadsheet formula injection from custom names.
       const raw = nameById.get(habitId) ?? habitId;
-      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      // RI-10: also catch leading whitespace/control chars before a
+      // formula trigger (spreadsheets trim some of these).
+      const safe = /^[\s\u0000-\u001f]*[=+\-@]/.test(raw) || /^[\t\r]/.test(raw)
+        ? `'${raw}`
+        : raw;
       const name = safe.replace(/"/g, '""');
       rows.push(`${date},"${name}",${done ? "yes" : "no"}`);
     }

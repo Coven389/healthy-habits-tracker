@@ -11,6 +11,7 @@ import {
   SidebarHeader,
 } from "@/components/ui/sidebar";
 import { CheckSquare, Clock, BarChart3, TrendingUp, BookOpen, Sparkles, Home } from "lucide-react";
+import { SyncStatus } from "@/components/sync-status";
 
 const navItems = [
   { title: "Home", url: "/", icon: Home },
@@ -62,6 +63,9 @@ export function AppSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
+      <div className="p-2">
+        <SyncStatus />
+      </div>
     </Sidebar>
   );
 }

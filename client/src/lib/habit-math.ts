@@ -40,20 +40,39 @@ export function scheduledHabitsOn(habits: HabitDef[], key: DateKey): HabitDef[] 
 
 export interface DayStats {
   key: DateKey;
+  /** Fixed daily obligations only (RC-25): flexible weekly-target habits
+   * are judged by the week, never as a daily obligation. */
   scheduled: number;
   done: number;
-  /** null on a rest day (nothing scheduled). */
+  /** Flexible habits available/done this day (weekly-target, RC-25). */
+  flexibleScheduled: number;
+  flexibleDone: number;
+  /** Any check-in at all (fixed or flexible) — activity streak input. */
+  anyDone: number;
+  /** null when no fixed obligation (rest / flexible-only day, RI-12). */
   percent: number | null;
 }
 
+/** Flexible = weekly target below the number of available days (RC-05/25). */
+export function isFlexibleOn(habit: HabitDef, key: DateKey): boolean {
+  const period = periodOn(habit, key);
+  return !!period && period.targetPerWeek < period.scheduleDays.length;
+}
+
 export function dayStats(habits: HabitDef[], days: Days, key: DateKey): DayStats {
-  const scheduled = scheduledHabitsOn(habits, key);
-  const done = scheduled.filter((h) => days[key]?.[h.id]).length;
+  const scheduledAll = scheduledHabitsOn(habits, key);
+  const fixed = scheduledAll.filter((h) => !isFlexibleOn(h, key));
+  const flexible = scheduledAll.filter((h) => isFlexibleOn(h, key));
+  const done = fixed.filter((h) => days[key]?.[h.id]).length;
+  const flexibleDone = flexible.filter((h) => days[key]?.[h.id]).length;
   return {
     key,
-    scheduled: scheduled.length,
+    scheduled: fixed.length,
     done,
-    percent: scheduled.length === 0 ? null : Math.round((done / scheduled.length) * 100),
+    flexibleScheduled: flexible.length,
+    flexibleDone,
+    anyDone: done + flexibleDone,
+    percent: fixed.length === 0 ? null : Math.round((done / fixed.length) * 100),
   };
 }
 
@@ -73,7 +92,8 @@ export function historyStart(habits: HabitDef[], days: Days): DateKey {
   return candidates[0] ?? todayKey();
 }
 
-type DayCriterion = (stats: DayStats) => boolean;
+/** 'skip' = rest/flexible-only day for this criterion (neither extends nor breaks). */
+type DayCriterion = (stats: DayStats) => "met" | "missed" | "skip";
 
 /**
  * Consecutive scheduled days meeting a criterion, walking back from today.
@@ -91,8 +111,9 @@ function scheduledStreak(
   let first = true;
   while (key >= start) {
     const stats = dayStats(habits, days, key);
-    if (stats.scheduled > 0) {
-      if (criterion(stats)) {
+    const verdict = criterion(stats);
+    if (verdict !== "skip") {
+      if (verdict === "met") {
         streak += 1;
       } else if (first && key === today) {
         // Today isn't over yet: skip it without breaking the streak.
@@ -108,7 +129,17 @@ function scheduledStreak(
 
 /** Activity streak: >=1 scheduled habit done (D3). */
 export function activityStreak(store: Store, today: DateKey = todayKey()): number {
-  return scheduledStreak(store.habits, store.days, (s) => s.done >= 1, today);
+  return scheduledStreak(
+    store.habits,
+    store.days,
+    (s) =>
+      s.scheduled + s.flexibleScheduled === 0
+        ? "skip"
+        : s.anyDone >= 1
+          ? "met"
+          : "missed",
+    today,
+  );
 }
 
 /** Full-completion streak: all scheduled habits done (D3). */
@@ -116,7 +147,8 @@ export function fullCompletionStreak(store: Store, today: DateKey = todayKey()):
   return scheduledStreak(
     store.habits,
     store.days,
-    (s) => s.scheduled > 0 && s.done >= s.scheduled,
+    (s) =>
+      s.scheduled === 0 ? "skip" : s.done >= s.scheduled ? "met" : "missed",
     today,
   );
 }
@@ -132,8 +164,9 @@ function bestScheduledStreak(
   let run = 0;
   for (const key of dateRange(start, today)) {
     const stats = dayStats(habits, days, key);
-    if (stats.scheduled === 0) continue; // rest day: neither extends nor breaks
-    if (criterion(stats)) {
+    const verdict = criterion(stats);
+    if (verdict === "skip") continue; // rest day: neither extends nor breaks
+    if (verdict === "met") {
       run += 1;
       best = Math.max(best, run);
     } else if (key !== today) {
@@ -144,7 +177,17 @@ function bestScheduledStreak(
 }
 
 export function bestActivityStreak(store: Store, today: DateKey = todayKey()): number {
-  return bestScheduledStreak(store.habits, store.days, (s) => s.done >= 1, today);
+  return bestScheduledStreak(
+    store.habits,
+    store.days,
+    (s) =>
+      s.scheduled + s.flexibleScheduled === 0
+        ? "skip"
+        : s.anyDone >= 1
+          ? "met"
+          : "missed",
+    today,
+  );
 }
 
 /**
@@ -167,7 +210,9 @@ export function habitStreak(
     let key = today;
     let first = true;
     while (key >= habit.createdDate) {
-      if (isScheduledOn(habit, key)) {
+      // Days under a flexible period were weekly obligations, not daily
+      // ones: they neither extend nor break a fixed day streak (RC-25).
+      if (isScheduledOn(habit, key) && !isFlexibleOn(habit, key)) {
         if (days[key]?.[habit.id]) streak += 1;
         else if (!(first && key === today)) break;
       }
@@ -180,9 +225,18 @@ export function habitStreak(
   let week = weekStartOf(today, weekStart);
   let first = true;
   while (week >= addDays(habit.createdDate, -6)) {
-    const done = weeklyCompletions(habit, days, week);
-    if (done >= period.targetPerWeek) streak += 1;
-    else if (!(first && week === weekStartOf(today, weekStart))) break;
+    // Historical target: judge each week by the period in force at its
+    // end (or today for the current week), never today's target (RC-25).
+    const judgeDay = addDays(week, 6) <= today ? addDays(week, 6) : today;
+    const weekPeriod = periodOn(habit, judgeDay);
+    if (!weekPeriod || weekPeriod.state !== "active") {
+      // Paused/archived/pre-creation week: frozen, neither extends nor breaks.
+      if (week <= habit.createdDate) break;
+    } else {
+      const done = weeklyCompletions(habit, days, week);
+      if (done >= weekPeriod.targetPerWeek) streak += 1;
+      else if (!(first && week === weekStartOf(today, weekStart))) break;
+    }
     first = false;
     week = addDays(week, -7);
     if (diffDays(habit.createdDate, week) < -7) break;
@@ -197,13 +251,15 @@ export function weeklyCompletions(
   weekStartKey: DateKey,
 ): number {
   return dateRange(weekStartKey, addDays(weekStartKey, 6)).filter(
-    (k) => days[k]?.[habit.id],
+    (k) => isScheduledOn(habit, k) && days[k]?.[habit.id],
   ).length;
 }
 
 export interface WeeklyProgress {
   done: number;
-  target: number;
+  /** Capped at scheduled occurrences this week; null = not evaluable
+   * (paused/archived/no scheduled day yet this week). */
+  target: number | null;
   scheduledThisWeek: number;
 }
 
@@ -215,17 +271,71 @@ export function habitWeeklyProgress(
 ): WeeklyProgress {
   const start = weekStartOf(today, weekStart);
   const weekDays = dateRange(start, addDays(start, 6));
+  const scheduledThisWeek = weekDays.filter((k) => isScheduledOn(habit, k)).length;
+  const period = currentPeriod(habit);
   return {
     done: weeklyCompletions(habit, days, start),
-    target: currentPeriod(habit).targetPerWeek,
-    scheduledThisWeek: weekDays.filter((k) => isScheduledOn(habit, k)).length,
+    target:
+      period.state !== "active" || scheduledThisWeek === 0
+        ? null
+        : Math.min(period.targetPerWeek, scheduledThisWeek),
+    scheduledThisWeek,
   };
+}
+
+/**
+ * Goal completion % over [start,end] (RC-25): each habit-week contributes
+ * its weekly target (prorated for partial weeks), capped per habit-week
+ * so over-doing one habit cannot offset another. Flexible 3x/week met
+ * reads 100%, not 43%. Null when nothing was evaluable.
+ */
+export function goalPercent(
+  habits: HabitDef[],
+  days: Days,
+  start: DateKey,
+  end: DateKey,
+  weekStart: number,
+): number | null {
+  let denominator = 0;
+  let numerator = 0;
+  for (const habit of habits) {
+    let week = weekStartOf(start, weekStart);
+    while (week <= end) {
+      const weekEnd = addDays(week, 6);
+      const segStart = start > week ? start : week;
+      const segEnd = end < weekEnd ? end : weekEnd;
+      const judgeDay = segEnd;
+      const period = periodOn(habit, judgeDay);
+      if (period && period.state === "active") {
+        const fullWeekScheduled = dateRange(week, weekEnd).filter((k) =>
+          isScheduledOn(habit, k),
+        ).length;
+        const segScheduled = dateRange(segStart, segEnd).filter((k) =>
+          isScheduledOn(habit, k),
+        ).length;
+        if (fullWeekScheduled > 0 && segScheduled > 0) {
+          const target = Math.min(period.targetPerWeek, fullWeekScheduled);
+          const denom = target * (segScheduled / fullWeekScheduled);
+          const done = dateRange(segStart, segEnd).filter(
+            (k) => days[k]?.[habit.id],
+          ).length;
+          denominator += denom;
+          numerator += Math.min(done, denom);
+        }
+      }
+      week = addDays(week, 7);
+    }
+  }
+  return denominator === 0
+    ? null
+    : Math.round((numerator / denominator) * 100);
 }
 
 /** Effective daily goal: min(set goal, scheduled today); null = off (D6). */
 export function effectiveDailyGoal(store: Store, today: DateKey = todayKey()): number | null {
   if (store.settings.dailyGoal === null) return null;
   const scheduled = scheduledHabitsOn(store.habits, today).length;
+  if (scheduled === 0) return null;
   return Math.min(store.settings.dailyGoal, scheduled);
 }
 

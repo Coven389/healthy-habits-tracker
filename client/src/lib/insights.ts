@@ -12,10 +12,11 @@ import {
   weekdayOf,
   type DateKey,
 } from "./dates";
-import { isActive, type HabitDef, type Store } from "./habits";
+import { currentPeriod, isActive, type HabitDef, type Store } from "./habits";
 import {
-  completionPercent,
   dayStats,
+  goalPercent,
+  isFlexibleOn,
   isScheduledOn,
   type Days,
 } from "./habit-math";
@@ -30,16 +31,17 @@ export interface WeeklySummary {
 
 export function weeklySummary(store: Store, today: DateKey = todayKey()): WeeklySummary {
   const start = weekStartOf(today, store.settings.weekStart);
-  const percent = completionPercent(store.habits, store.days, start, today);
-  const prevPercent = completionPercent(
+  const percent = goalPercent(store.habits, store.days, start, today, store.settings.weekStart);
+  const prevPercent = goalPercent(
     store.habits, store.days, addDays(start, -7), addDays(start, -1),
+    store.settings.weekStart,
   );
   let checkIns = 0;
   let bestDay: DateKey | null = null;
   let bestPercent = -1;
   for (const key of dateRange(start, today)) {
     const stats = dayStats(store.habits, store.days, key);
-    checkIns += stats.done;
+    checkIns += stats.anyDone;
     if (stats.percent !== null && stats.percent > bestPercent) {
       bestPercent = stats.percent;
       bestDay = key;
@@ -67,7 +69,7 @@ export function weeklyTrend(
     const end = start === current ? today : addDays(start, 6);
     return {
       weekStart: start,
-      percent: completionPercent(store.habits, store.days, start, end),
+      percent: goalPercent(store.habits, store.days, start, end, store.settings.weekStart),
     };
   });
 }
@@ -105,6 +107,8 @@ export interface HeatmapCell {
   percent: number | null;
   scheduled: number;
   done: number;
+  /** Future day: never counted as missed (RC-31). */
+  future: boolean;
 }
 
 /** 12-week heatmap columns aligned to the user's week start. */
@@ -117,8 +121,11 @@ export function heatmap(
   return Array.from({ length: weeks }, (_, w) => {
     const start = addDays(current, -7 * (weeks - 1 - w));
     return dateRange(start, addDays(start, 6)).map((key) => {
+      if (key > today) {
+        return { key, percent: null, scheduled: 0, done: 0, future: true };
+      }
       const stats = dayStats(store.habits, store.days, key);
-      return { key, percent: stats.percent, scheduled: stats.scheduled, done: stats.done };
+      return { key, percent: stats.percent, scheduled: stats.scheduled, done: stats.done, future: false };
     });
   });
 }
@@ -150,6 +157,7 @@ export function correlations(store: Store, today: DateKey = todayKey()): Correla
       let bDoneWhenNotA = 0;
       for (const key of dateRange(start, today)) {
         if (!isScheduledOn(a, key) || !isScheduledOn(b, key)) continue;
+        if (isFlexibleOn(a, key) || isFlexibleOn(b, key)) continue;
         sample += 1;
         if (store.days[key]?.[a.id]) {
           aDoneDays += 1;
@@ -189,16 +197,11 @@ export function weakestHabit(
 ): { habit: HabitDef; percent: number } | null {
   let weakest: { habit: HabitDef; percent: number } | null = null;
   for (const habit of store.habits.filter(isActive)) {
-    let scheduled = 0;
-    let done = 0;
-    for (const key of dateRange(addDays(today, -29), today)) {
-      if (!isScheduledOn(habit, key)) continue;
-      scheduled += 1;
-      if (store.days[key]?.[habit.id]) done += 1;
+    const stats = perHabit30Day(habit, store.days, today);
+    if (stats.scheduled < 8 || stats.percent === null) continue;
+    if (!weakest || stats.percent < weakest.percent) {
+      weakest = { habit, percent: stats.percent };
     }
-    if (scheduled < 8) continue;
-    const percent = Math.round((done / scheduled) * 100);
-    if (!weakest || percent < weakest.percent) weakest = { habit, percent };
   }
   return weakest;
 }
@@ -215,9 +218,19 @@ export function perHabit30Day(
     scheduled += 1;
     if (days[key]?.[habit.id]) done += 1;
   }
+  // Flexible weekly target (RC-25): judge against ~4 weeks of target,
+  // not every available day (3x/week achieved must not read as 43%).
+  const period = currentPeriod(habit);
+  const flexible = period.targetPerWeek < period.scheduleDays.length;
+  const expected = flexible
+    ? Math.min(scheduled, period.targetPerWeek * 4)
+    : scheduled;
   return {
     done,
     scheduled,
-    percent: scheduled === 0 ? null : Math.round((done / scheduled) * 100),
+    percent:
+      expected === 0
+        ? null
+        : Math.min(100, Math.round((done / expected) * 100)),
   };
 }

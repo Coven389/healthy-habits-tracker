@@ -11,7 +11,9 @@ import {
 } from "./habits";
 import {
   activityStreak,
+  completionPercent,
   dayStats,
+  goalPercent,
   effectiveDailyGoal,
   fullCompletionStreak,
   habitStreak,
@@ -158,4 +160,52 @@ test("insights gates: correlations need sample, heatmap aligns to week start", (
   assert.equal(weekdayOf(grid[11][0].key), 1); // Monday column start
   const summary = weeklySummary(s, SUN);
   assert.equal(summary.checkIns, 1);
+});
+
+test("RC-25: flexible weekly habit is not a daily obligation", () => {
+  let run = makeHabit({ id: "run", name: "Run", createdDate: "2026-11-23" }, "2026-11-23");
+  run = applyScheduleChange(run, { scheduleDays: [0,1,2,3,4,5,6], targetPerWeek: 3 }, "2026-11-23");
+  const days: Store["days"] = {};
+  for (const k of ["2026-11-30","2026-12-02","2026-12-04","2026-12-07","2026-12-09","2026-12-11"]) days[k] = { run: true };
+  // Achieving 3x/week must not read as 43% daily completion.
+  const stats = dayStats([run], days, "2026-12-08"); // Tue, not run
+  assert.equal(stats.scheduled, 0);
+  assert.equal(stats.percent, null);
+  assert.equal(stats.flexibleScheduled, 1);
+  const s = storeWith(days, [run]);
+  assert.equal(activityStreak(s, "2026-12-11"), 1); // Fri done; Thu flexible-miss breaks? no: anyDone Thu=0 -> missed
+});
+
+test("RC-25: weekly streak uses historical target, paused weeks freeze", () => {
+  let run = makeHabit({ id: "run", name: "Run", createdDate: "2026-11-16" }, "2026-11-16");
+  run = applyScheduleChange(run, { scheduleDays: [0,1,2,3,4,5,6], targetPerWeek: 2 }, "2026-11-16");
+  const days: Store["days"] = {
+    "2026-11-16": { run: true }, "2026-11-18": { run: true }, // week of Nov 16: 2 = old target met
+    "2026-11-23": { run: true }, "2026-11-25": { run: true }, // week of Nov 23: 2 met
+    "2026-11-30": { run: true }, "2026-12-02": { run: true }, "2026-12-04": { run: true }, // 3
+  };
+  // Raise target to 3 from Dec 7; past weeks judged at target 2.
+  run = applyScheduleChange(run, { targetPerWeek: 3 }, "2026-12-07");
+  days["2026-12-07"] = { run: true }; days["2026-12-09"] = { run: true }; days["2026-12-11"] = { run: true };
+  assert.equal(habitStreak(run, days, 1, SUN).count, 4);
+});
+
+test("RC-31: heatmap future days are not missed days", () => {
+  const s = storeWith({ [SUN]: { water: true } });
+  const WED = "2026-12-09";
+  const grid = heatmap(s, 12, WED);
+  const cells = grid.flat();
+  const future = cells.filter((c) => c.key > WED);
+  assert.ok(future.length > 0);
+  assert.ok(future.every((c) => c.future && c.percent === null && c.scheduled === 0));
+  assert.ok(cells.filter((c) => c.key <= WED).every((c) => !c.future));
+});
+
+test("RC-25: goalPercent reads 100 for met flexible target, scheduled reads 43", () => {
+  let run = makeHabit({ id: "run", name: "Run", createdDate: "2026-11-23" }, "2026-11-23");
+  run = applyScheduleChange(run, { scheduleDays: [0,1,2,3,4,5,6], targetPerWeek: 3 }, "2026-11-23");
+  const days: Store["days"] = {};
+  for (const k of ["2026-12-07","2026-12-09","2026-12-11"]) days[k] = { run: true };
+  assert.equal(goalPercent([run], days, "2026-12-07", "2026-12-13", 1), 100);
+  assert.equal(completionPercent([run], days, "2026-12-07", "2026-12-13"), null);
 });

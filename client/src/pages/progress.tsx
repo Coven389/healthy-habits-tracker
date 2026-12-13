@@ -117,9 +117,11 @@ export default function ProgressPage() {
                   <span
                     key={cell.key}
                     title={`${formatKey(cell.key)}: ${
-                      cell.percent === null
-                        ? "rest day"
-                        : `${cell.done}/${cell.scheduled} done (${cell.percent}%)`
+                      cell.future
+                        ? "upcoming"
+                        : cell.percent === null
+                          ? "rest day"
+                          : `${cell.done}/${cell.scheduled} done (${cell.percent}%)`
                     }`}
                     className={cn(
                       "h-4 w-4 rounded-sm border",

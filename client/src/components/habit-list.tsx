@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Flame, Pencil, Plus, Search } from "lucide-react";
+import { Check, ChevronDown, Flame, Pencil, Plus, Search } from "lucide-react";
 import { useHabits } from "@/hooks/use-habits";
 import {
   habitState,
@@ -37,8 +37,9 @@ function HabitRow({
   return (
     <li
       className={cn(
-        "flex items-start gap-3 rounded-lg border bg-card p-4 transition-colors",
-        done && scheduledToday && "border-primary/40 bg-primary/5",
+        "flex items-start gap-3 rounded-2xl border bg-[#FFFDF5] p-4 transition-colors sm:p-5",
+        done && scheduledToday &&
+          "border-[#E5BA55] bg-[#E5BA55]/20 shadow-[inset_4px_0_0_#E5BA55]",
       )}
     >
       <Checkbox
@@ -46,25 +47,33 @@ function HabitRow({
         checked={done}
         disabled={!scheduledToday}
         onCheckedChange={() => toggleHabit(habit.id)}
-        className="mt-1 h-5 w-5"
+        className="mt-0.5 h-7 w-7 shrink-0 rounded-lg border-2"
         data-testid={`checkbox-${habit.sourceKey ?? habit.id}`}
         aria-label={`Mark ${habit.name} done today`}
       />
       <label
         htmlFor={`habit-${habit.id}`}
-        className={cn("flex-1", scheduledToday && "cursor-pointer")}
+        className={cn(
+          "min-h-11 flex-1 py-0.5",
+          scheduledToday && "cursor-pointer",
+        )}
       >
         <span className="flex flex-wrap items-center gap-2">
-          <Icon className={cn("h-4 w-4", COLOR_CLASSES[habit.color])} aria-hidden />
+          <Icon className={cn("h-5 w-5", COLOR_CLASSES[habit.color])} aria-hidden />
           <span
             className={cn(
-              "font-medium",
+              "text-base font-semibold",
               done && scheduledToday && "text-muted-foreground line-through",
             )}
           >
             {habit.name}
           </span>
           <Badge variant="secondary">{habit.category}</Badge>
+          {done && scheduledToday && (
+            <Badge className="bg-[#E5BA55] font-bold text-[#244C36] hover:bg-[#E5BA55]">
+              <Check className="mr-1 h-3 w-3" aria-hidden /> Done
+            </Badge>
+          )}
           {state !== "active" && <Badge variant="outline">{state}</Badge>}
           {showTimes && habit.timeOfDay ? (
             <span className="text-sm text-muted-foreground">{habit.timeOfDay}</span>
@@ -75,9 +84,11 @@ function HabitRow({
             {habit.description}
           </span>
         )}
-        <span className="mt-1 flex flex-wrap gap-3 text-xs text-muted-foreground">
+        <span className="mt-1.5 flex flex-wrap gap-3 text-sm text-muted-foreground">
           <span>
-            This week: {weekly.done}/{weekly.target}
+            {weekly.target === null
+              ? `This week: ${weekly.done} done`
+              : `This week: ${weekly.done}/${weekly.target}`}
           </span>
           {streak.count > 0 && (
             <span className="inline-flex items-center gap-1">
@@ -91,6 +102,7 @@ function HabitRow({
         type="button"
         variant="ghost"
         size="sm"
+        className="min-h-11 min-w-11"
         onClick={() => onEdit(habit)}
         aria-label={`Edit ${habit.name}`}
         data-testid={`button-edit-${habit.sourceKey ?? habit.id}`}
@@ -134,28 +146,49 @@ export function HabitList({ showTimes = false }: { showTimes?: boolean }) {
     setEditorOpen(true);
   };
 
+  const rows = (habits: HabitDef[], scheduledToday: boolean) => (
+    <ul className="flex flex-col gap-3">
+      {habits.map((habit) => (
+        <HabitRow
+          key={habit.id}
+          habit={habit}
+          showTimes={showTimes}
+          scheduledToday={scheduledToday}
+          onEdit={openEditor}
+        />
+      ))}
+    </ul>
+  );
+
   const section = (
     title: string,
     habits: HabitDef[],
     scheduledToday: boolean,
   ) =>
     habits.length > 0 ? (
-      <section className="mt-6">
-        <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
-          {title}
-        </h2>
-        <ul className="flex flex-col gap-3">
-          {habits.map((habit) => (
-            <HabitRow
-              key={habit.id}
-              habit={habit}
-              showTimes={showTimes}
-              scheduledToday={scheduledToday}
-              onEdit={openEditor}
-            />
-          ))}
-        </ul>
+      <section className="mt-6" aria-label={title}>
+        <h3 className="mb-3 font-heading text-base font-bold">{title}</h3>
+        {rows(habits, scheduledToday)}
       </section>
+    ) : null;
+
+  const collapsible = (title: string, habits: HabitDef[]) =>
+    habits.length > 0 ? (
+      <details className="group mt-6 rounded-2xl border bg-[#FAF7ED] px-4 py-2">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 font-heading text-base font-bold [&::-webkit-details-marker]:hidden">
+          <span>
+            {title}{" "}
+            <span className="text-sm font-semibold text-muted-foreground">
+              ({habits.length})
+            </span>
+          </span>
+          <ChevronDown
+            className="h-5 w-5 shrink-0 transition-transform group-open:rotate-180"
+            aria-hidden
+          />
+        </summary>
+        <div className="pb-3 pt-1">{rows(habits, false)}</div>
+      </details>
     ) : null;
 
   return (
@@ -163,7 +196,7 @@ export function HabitList({ showTimes = false }: { showTimes?: boolean }) {
       {store.pendingMergeDecisions.map((decision) => (
         <div
           key={decision.localHabitId}
-          className="mb-4 rounded-lg border bg-card p-4 text-sm"
+          className="mb-4 rounded-2xl border bg-[#FFFDF5] p-4 text-sm"
           role="status"
         >
           <p>
@@ -188,7 +221,7 @@ export function HabitList({ showTimes = false }: { showTimes?: boolean }) {
         </div>
       ))}
       {store.overflowHabits.length > 0 && (
-        <p className="mb-4 rounded-lg border bg-card p-4 text-sm" role="status">
+        <p className="mb-4 rounded-2xl border bg-[#FFFDF5] p-4 text-sm" role="status">
           {store.overflowHabits.length} habit
           {store.overflowHabits.length === 1 ? "" : "s"} couldn't sync yet
           because your account already has 20 active habits. They're saved on
@@ -196,7 +229,7 @@ export function HabitList({ showTimes = false }: { showTimes?: boolean }) {
         </p>
       )}
 
-      <div className="flex gap-2">
+      <div className="flex flex-col gap-3 sm:flex-row">
         <div className="relative flex-1">
           <Search
             className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
@@ -206,24 +239,28 @@ export function HabitList({ showTimes = false }: { showTimes?: boolean }) {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search habits…"
-            className="pl-8"
+            className="min-h-11 rounded-xl bg-[#FFFDF5] pl-8"
             aria-label="Search habits"
           />
         </div>
-        <Button onClick={() => openEditor(null)} data-testid="button-add-habit">
-          <Plus className="mr-1 h-4 w-4" /> Add habit
+        <Button
+          onClick={() => openEditor(null)}
+          data-testid="button-add-habit"
+          className="min-h-11 rounded-xl px-5 font-heading text-base font-bold"
+        >
+          <Plus className="mr-1 h-5 w-5" aria-hidden /> Add a habit
         </Button>
       </div>
 
       {scheduled.length === 0 && !search && (
-        <p className="mt-6 rounded-lg border bg-card p-4 text-sm text-muted-foreground">
+        <p className="mt-6 rounded-2xl border bg-[#FFFDF5] p-4 text-sm text-muted-foreground">
           Rest day — nothing scheduled today. Enjoy it, or add a habit above.
         </p>
       )}
       {section("Scheduled today", scheduled, true)}
-      {section("Not scheduled today", notToday, false)}
-      {section("Paused", paused, false)}
-      {section("Archived", archived, false)}
+      {collapsible("Not today", notToday)}
+      {collapsible("Paused", paused)}
+      {collapsible("Archived", archived)}
       {filtered.length === 0 && search && (
         <p className="mt-6 text-sm text-muted-foreground">
           No habits match “{search}”.
