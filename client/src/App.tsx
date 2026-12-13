@@ -18,6 +18,8 @@ import Schedule from "@/pages/schedule";
 import Dashboard from "@/pages/dashboard";
 import ProgressPage from "@/pages/progress";
 import Articles, { ArticleReader } from "@/pages/articles";
+import Privacy from "@/pages/privacy";
+import Terms from "@/pages/terms";
 
 /** Tracker pages (sidebar shell). Daily check-in lives at /habits now
  * that / is the public home page; other tracker routes are unchanged. */
@@ -140,6 +142,8 @@ function AppContent() {
       <Route path="/" component={HomePage} />
       <Route path="/sign-in" component={SignIn} />
       <Route path="/create-account" component={CreateAccount} />
+      <Route path="/privacy" component={Privacy} />
+      <Route path="/terms" component={Terms} />
       {TRACKER_PATHS.map((path) => (
         <Route key={path} path={path}>
           {isAuthenticated ? <TrackerApp /> : <Redirect to="/sign-in" />}

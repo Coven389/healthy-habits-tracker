@@ -177,7 +177,8 @@ export function HabitEditor({ open, onOpenChange, habit, prefill }: HabitEditorP
           <DialogTitle>{habit ? "Edit habit" : "Add a habit"}</DialogTitle>
           <DialogDescription>
             Schedule changes apply from today — your past streaks and history
-            never change.
+            never change. Please don't put private medical details or other
+            sensitive information in habit names or descriptions.
           </DialogDescription>
         </DialogHeader>
 

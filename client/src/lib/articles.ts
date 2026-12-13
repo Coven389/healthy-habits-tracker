@@ -425,3 +425,15 @@ export const HABIT_SUGGESTIONS: Record<string, HabitSuggestion> = {
   "design-your-environment-for-success": { name: "Set up tomorrow's healthy cue", icon: "target", category: "Mindset" },
   "the-weekly-reset-reflect-learn-and-prepare": { name: "Weekly reset and reflect", icon: "notebook-pen", category: "Mindset" },
 };
+
+/** RC-10: guest-history deletion must also clear guest article state. */
+export function clearGuestArticleState(): void {
+  try {
+    window.localStorage.removeItem("hht-saved-articles:guest");
+    window.localStorage.removeItem("hht-read-articles:guest");
+    window.localStorage.removeItem("hht-saved-articles");
+    window.localStorage.removeItem("hht-read-articles");
+  } catch {
+    // ignore
+  }
+}

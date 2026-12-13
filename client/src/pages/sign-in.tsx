@@ -160,7 +160,13 @@ export default function SignIn() {
                       busy={busy}
                       setBusy={setBusy}
                       setMessage={setMessage}
+                      intent="sign-in"
                     />
+                    <p className="text-center text-xs text-muted-foreground">
+                      Google, Microsoft, and sign-in links are for
+                      existing accounts. New here? Create an account
+                      below (ages 13+).
+                    </p>
                   </>
                 ) : (
                   <p className="text-sm text-muted-foreground">

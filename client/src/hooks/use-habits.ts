@@ -33,6 +33,7 @@ import {
 import { clearStoreNamespace } from "@/lib/habits";
 import { nextStamp } from "@/lib/merge";
 import { clearQueue } from "@/lib/sync-queue";
+import { clearGuestArticleState } from "@/lib/articles";
 
 /** React binding for the v2 localStorage store + Phase 1 habit CRUD. */
 export function useHabits() {
@@ -152,6 +153,7 @@ export function useHabits() {
         : "online";
     }
     clearStoreNamespace(null);
+    clearGuestArticleState();
     try {
       window.localStorage.removeItem("healthy-habits-tracker:v1");
     } catch {

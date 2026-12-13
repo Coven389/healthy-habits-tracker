@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { consumeAuthError } from "@/lib/auth-errors";
+import { socialRequestSignUp } from "@/lib/age-screen";
 import { useAuth } from "@/hooks/use-auth";
 import { useHabits } from "@/hooks/use-habits";
 import { Button } from "@/components/ui/button";
@@ -32,23 +33,33 @@ export function useAuthErrorMessage() {
   return [message, setMessage] as const;
 }
 
-/** Continue with Google / Microsoft buttons with shared busy handling. */
+/**
+ * Continue with Google / Microsoft buttons with shared busy handling.
+ * intent="create" is rendered only after the neutral age screen on
+ * /create-account and explicitly requests sign-up; intent="sign-in"
+ * (the /sign-in page) never requests sign-up, so a brand-new social
+ * identity cannot silently create an account there (RC-10).
+ */
 export function SocialButtons({
   busy,
   setBusy,
   setMessage,
+  intent = "sign-in",
 }: {
   busy: boolean;
   setBusy: (busy: boolean) => void;
   setMessage: (message: string | null) => void;
+  intent?: "sign-in" | "create";
 }) {
   const { signInGoogle, signInMicrosoft } = useAuth();
+  const requestSignUp = socialRequestSignUp(intent);
+  const verb = intent === "create" ? "Sign up with" : "Continue with";
 
   const start = (provider: "google" | "microsoft") => {
     setBusy(true);
     setMessage(null);
     const signIn = provider === "google" ? signInGoogle : signInMicrosoft;
-    signIn().catch((err: unknown) => {
+    signIn(requestSignUp).catch((err: unknown) => {
       setMessage(
         err instanceof Error
           ? err.message
@@ -68,7 +79,7 @@ export function SocialButtons({
         onClick={() => start("google")}
         data-testid="button-google"
       >
-        Continue with Google
+        {verb} Google
       </Button>
       <Button
         type="button"
@@ -77,7 +88,7 @@ export function SocialButtons({
         onClick={() => start("microsoft")}
         data-testid="button-microsoft"
       >
-        Continue with Microsoft
+        {verb} Microsoft
       </Button>
     </>
   );

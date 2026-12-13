@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AgeScreen } from "@/components/age-screen";
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
 import { PublicLayout } from "@/components/public-layout";
@@ -28,6 +29,9 @@ export default function CreateAccount() {
   const [busy, setBusy] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [message, setMessage] = useAuthErrorMessage();
+  // Eligibility is in-memory only for this mount — never restored
+  // from storage (see lib/age-screen.ts).
+  const [ageEligible, setAgeEligible] = useState(false);
 
   const submit = async () => {
     setBusy(true);
@@ -81,6 +85,8 @@ export default function CreateAccount() {
                   <Link href="/dashboard">Go to Dashboard</Link>
                 </Button>
               </div>
+            ) : !ageEligible ? (
+              <AgeScreen onEligible={() => setAgeEligible(true)} />
             ) : verifying ? (
               <VerifyCodeForm
                 email={email.trim()}
@@ -137,6 +143,7 @@ export default function CreateAccount() {
                       busy={busy}
                       setBusy={setBusy}
                       setMessage={setMessage}
+                      intent="create"
                     />
                   </>
                 ) : (
@@ -145,6 +152,15 @@ export default function CreateAccount() {
                     below keeps working.
                   </p>
                 )}
+                <p className="text-center text-xs text-muted-foreground">
+                  By creating an account you agree to the{" "}
+                  <Link href="/terms" className="underline">Terms</Link> and{" "}
+                  <Link href="/privacy" className="underline">Privacy Policy</Link>{" "}
+                  (drafts pending adult/legal review). Your habits and
+                  check-ins will be stored in your account and sync across
+                  devices. Please don't put private medical details in
+                  habit names.
+                </p>
                 <GuestButton />
                 <p className="text-center text-sm text-muted-foreground">
                   Already have an account?{" "}

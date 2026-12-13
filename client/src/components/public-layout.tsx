@@ -90,6 +90,12 @@ export function PublicLayout({ children }: { children: ReactNode }) {
             <Link href="/create-account" className="underline">
               Create account
             </Link>
+            <Link href="/privacy" className="underline">
+              Privacy
+            </Link>
+            <Link href="/terms" className="underline">
+              Terms
+            </Link>
           </span>
         </div>
       </footer>

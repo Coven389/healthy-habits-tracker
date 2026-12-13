@@ -23,10 +23,30 @@ import { clearStoreNamespace, loadStore } from "@/lib/habits";
  * App.tsx's expected shape (user / isLoading / isAuthenticated /
  * isLoggingOut / logout) is preserved; account fields are additive.
  */
+/**
+ * RC-10 guest minimization: only contact Neon on load when this device
+ * has evidence of a session (flag set at sign-in/sign-up/magic-link/
+ * social start, cleared on sign-out / no session). First-time guests
+ * make no Neon request. The flag holds no identity — just "1".
+ */
+const SESSION_FLAG = "hht-has-session";
+function setSessionFlag(on: boolean) {
+  try {
+    if (on) window.localStorage.setItem(SESSION_FLAG, "1");
+    else window.localStorage.removeItem(SESSION_FLAG);
+  } catch { /* ignore */ }
+}
+function hasSessionFlag(): boolean {
+  try { return window.localStorage.getItem(SESSION_FLAG) === "1"; }
+  catch { return false; }
+}
+
 export function useAuth() {
   const { store, setProfile, clearProfile } = useHabits();
   const [account, setAccount] = useState<AccountUser | null>(null);
-  const [isLoading, setIsLoading] = useState(neonConfigured);
+  const [isLoading, setIsLoading] = useState(
+    () => neonConfigured && hasSessionFlag(),
+  );
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const mergedFor = useRef<string | null>(null);
 
@@ -36,6 +56,7 @@ export function useAuth() {
       // immediately, so profile writes and pushes land in the account
       // cache, never the guest cache. Merge is single-flight in sync.ts,
       // so per-component useAuth instances cannot race it (CB-05).
+      setSessionFlag(Boolean(user));
       setSyncUser(user?.id ?? null);
       setAccount(user);
       if (user && mergedFor.current !== user.id) {
@@ -52,7 +73,7 @@ export function useAuth() {
 
   // Restore an existing Neon session on load (account mode only).
   useEffect(() => {
-    if (!neon) return;
+    if (!neon || !hasSessionFlag()) return;
     let cancelled = false;
     neon.auth
       .getSession()
@@ -194,11 +215,17 @@ export function useAuth() {
     }
   }, []);
 
-  // Passwordless sign-in (POST sign-in/magic-link). The emailed link
-  // verifies on Neon's auth domain and redirects back to callbackURL
-  // with a session, which the restore-on-load effect picks up.
+  // Passwordless sign-in for EXISTING accounts (POST
+  // sign-in/magic-link). RC-10: Neon "Allow New User Registration"
+  // for magic link must be OFF (neon/AUTH_AGE_GATE.md) — there is no
+  // client flag, so server config is what stops a magic link from
+  // creating an account without the age screen. New users create an
+  // account on /create-account instead. The emailed link verifies on
+  // Neon's auth domain and redirects back to callbackURL with a
+  // session, which the restore-on-load effect picks up.
   const signInMagicLink = useCallback(async (email: string) => {
     if (!neon) throw new Error("Accounts are not configured.");
+    setSessionFlag(true);
     const { error } = await neon.auth.signIn.magicLink({
       email,
       callbackURL: `${window.location.origin}/habits`,
@@ -212,13 +239,18 @@ export function useAuth() {
   }, []);
 
   const signInSocial = useCallback(
-    async (provider: "google" | "microsoft") => {
+    async (provider: "google" | "microsoft", requestSignUp = false) => {
       if (!neon) throw new Error("Accounts are not configured.");
+      setSessionFlag(true);
       const label = provider === "google" ? "Google" : "Microsoft";
       let result: unknown;
       try {
         result = await neon.auth.signIn.social({
           provider,
+          // RC-10: true only from the age-screened /create-account
+          // flow; /sign-in passes false so new social identities are
+          // not implicitly registered (with Neon disableImplicitSignUp).
+          requestSignUp,
           callbackURL: `${window.location.origin}/habits`,
           // On failure Neon redirects here with ?error=<code>; the
           // sign-in page turns that into friendly guidance (e.g.
@@ -247,11 +279,11 @@ export function useAuth() {
   );
 
   const signInGoogle = useCallback(
-    () => signInSocial("google"),
+    (requestSignUp = false) => signInSocial("google", requestSignUp),
     [signInSocial],
   );
   const signInMicrosoft = useCallback(
-    () => signInSocial("microsoft"),
+    (requestSignUp = false) => signInSocial("microsoft", requestSignUp),
     [signInSocial],
   );
 
@@ -311,6 +343,7 @@ export function useAuth() {
       ) {
         return;
       }
+      setSessionFlag(false);
       setIsLoggingOut(true);
       try {
         await neon.auth.signOut();

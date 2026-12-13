@@ -146,8 +146,8 @@ export default function HomePage() {
                       id="guest-name"
                       value={guestName}
                       onChange={(event) => setGuestName(event.target.value)}
-                      placeholder="Your first name"
-                      autoComplete="given-name"
+                      placeholder="Nickname (optional)"
+                      autoComplete="nickname"
                       data-testid="input-first-name"
                     />
                   </>
