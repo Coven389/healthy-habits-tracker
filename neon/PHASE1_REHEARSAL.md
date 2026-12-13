@@ -12,14 +12,15 @@ separate approvals and are **not cleared** by this document.
   generation-enforcement round, plus the CB-05 recreated-habit edit
   regression / RC-34 profile insert-delete / RC-34A reset-ack /
   RC-34C reset-serialization round on local HEAD `1e854f0`
-  (integrated locally; not pushed — remote remains 127dd3e)
+  (pushed as remote 00f90d3)
 - `neon/migration-phase1.sql` sha256:
   `5118075338b360574f32b5c17779646c26ebc1700497149ae8867670cb0ef749`
 - `neon/rollback-phase1.sql` sha256:
   `a0f96783b312174d3a2d9d427a46774b002f4c5c7d0a856d3b5c16ded21d879e`
-- Status: local PGlite evidence only. Production migration, merge,
-  and deployment are **not cleared**; RC-19 final rehearsal on the
-  integrated hash remains a separate gate (below).
+- Status: RC-19 final isolated Neon rehearsal **completed
+  2026-12-13** on these exact hashes (below). Production migration,
+  merge, and deployment remain **not cleared** — separate approvals,
+  RC-10 privacy, and manual E2E/visual gates remain.
 - Ephemeral PGlite harness: `neon/rehearsal-pglite.mjs`
   (PGlite is installed only in a scratch directory; it is not a project
   dependency.)
@@ -166,17 +167,61 @@ above (RC-19).
   access-restricted, aggregate-only in reporting, and deleted with
   verification immediately after use. A permanent production clone
   must not be kept as staging.
-- The final RC-19 rehearsal of the current migration hash still
-  requires separate authorization. Do not create a Neon branch from
-  this document alone.
+- The final RC-19 rehearsal was separately authorized by Niyi and
+  completed 2026-12-13 via a synthetic-only project (below). Do not
+  create a Neon branch/project from this document alone.
+
+## RC-19 final isolated Neon rehearsal (2026-12-13) — PASS
+
+Synthetic-only route succeeded; **no production-data fork was used**.
+A brand-new Neon project `hh-phase1-rehearsal-final-20261213`
+(`proud-boat-13649321`, branch `br-cool-dew-awefqzb1`, PG18,
+us-east-1) was created 19:50 UTC, Neon Auth + Data API enabled on it,
+and the whole project was deleted 19:54 UTC. Post-deletion listing
+confirmed only the production project `ancient-shape-99718824` and
+its single production branch `br-floral-cake-aqbv0mu7` remain.
+Production was never targeted or written; target identity was
+asserted before every write. All data was synthetic.
+
+12-item suite, all pass (74 harness checks; initial harness-only
+failures — JWT obtained via cookie session `/token`, custom habits
+must be created via RPC, Data API pagination returns HTTP 206 —
+were corrected and re-run green; no product defect found):
+
+1. Target/checksum verification — exact hashes above.
+2. Migration apply + idempotent re-run (14 defaults for 2 users).
+3. Legacy reconciliation — profile/entry counts preserved, 0
+   unresolved `habit_id`.
+4. Real Neon Auth + Data API, two synthetic accounts — signup, JWT,
+   profile creation seeding 7 defaults each, own-row RLS, cross-
+   account read empty, cross-account insert rejected, unauthenticated
+   and invalid-JWT rejected, paginated read (206, limit honored).
+5. Concurrent max-20 (genuine parallel sessions at 19 active):
+   exactly one success, ends at 20.
+6. Concurrent schedule-history edits: zero overlaps.
+7. Concurrent reset vs entry/habit/settings writes: consistent
+   final state, generation 1, 7 defaults, no stale rows.
+8. Conflicting resets: exactly one applies; lost-ack retry returns
+   current generation; stale settings rejected, refreshed-generation
+   write succeeds (graceful recovery, no lock).
+9. Deleted/recreated lifecycle incl. rename/schedule/pause/restore
+   without flag, old UUID rejected, markers retained through reset,
+   every reset-reseeded default editable.
+10. 2,506-entry paginated retrieval (1,000-row pages, unique order)
+    complete with no duplicates under concurrent insert/delete churn.
+11. Recovery/rollback: legacy `habit_key` write works pre-reset,
+    rejected post-reset without generation, accepted with current
+    generation; destructive rollback refused on data-bearing DB and
+    succeeded on a disposable database restoring legacy schema/policy.
+12. Cleanup: synthetic project deleted, only production remains.
+
+Full regression also re-run locally: unit tests 46/46, PGlite
+65/65. CB-04/05, RC-23/27/28/34/34A/35, profile insert/update/delete
+guards, anonymous-grant audit all verified on real Neon.
 
 ## Remaining gates
 
-1. RC-19: complete final-version regression rehearsal in a fresh,
-   separately authorized isolated Neon environment, tied to the exact
-   migration hash that would go to production, including genuine
-   multi-connection concurrent reset-vs-entry/settings/habit writes
-   (RC-34C), which single-session PGlite cannot exercise.
+1. ~~RC-19 final rehearsal~~ — done 2026-12-13 (above).
 2. RC-10: age-appropriate privacy / COPPA / health-data review.
 3. Independent source review of the corrected branch.
 4. Manual E2E: guest import choice, account switching, stale-device
