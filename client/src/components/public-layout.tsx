@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { Sparkles } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
+import { BrandLogo } from "@/components/brand-logo";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -22,9 +22,7 @@ export function PublicLayout({ children }: { children: ReactNode }) {
               className="flex cursor-pointer items-center gap-2"
               data-testid="link-home-logo"
             >
-              <span className="flex h-9 w-9 items-center justify-center rounded-md bg-primary/10">
-                <Sparkles className="h-5 w-5 text-primary" />
-              </span>
+              <BrandLogo className="h-9 w-9" />
               <span className="text-base font-bold sm:text-lg">
                 Healthy Habits Tracker
               </span>

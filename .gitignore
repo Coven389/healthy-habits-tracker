@@ -9,3 +9,6 @@ vite.config.ts.*
 !.env.example
 .neon
 !.env.production
+# Generated from client/brand-assets/*.b64 by scripts/decode-brand-assets.mjs
+client/public/brand/*.png
+client/public/favicon.png

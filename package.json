@@ -4,8 +4,11 @@
   "type": "module",
   "license": "MIT",
   "scripts": {
+    "predev": "node scripts/decode-brand-assets.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/decode-brand-assets.mjs",
     "build": "vite build",
+    "prepreview": "node scripts/decode-brand-assets.mjs",
     "preview": "vite preview",
     "check": "tsc --noEmit",
     "test": "tsx --test client/src/lib/*.test.ts"

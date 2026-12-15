@@ -10,8 +10,9 @@ import {
   SidebarMenuItem,
   SidebarHeader,
 } from "@/components/ui/sidebar";
-import { CheckSquare, Clock, BarChart3, TrendingUp, BookOpen, Sparkles, Home } from "lucide-react";
+import { CheckSquare, Clock, BarChart3, TrendingUp, BookOpen, Home } from "lucide-react";
 import { SyncStatus } from "@/components/sync-status";
+import { BrandLogo } from "@/components/brand-logo";
 
 const navItems = [
   { title: "Home", url: "/", icon: Home },
@@ -30,9 +31,7 @@ export function AppSidebar() {
       <SidebarHeader className="p-4">
         <Link href="/">
           <div className="flex items-center gap-2 cursor-pointer" data-testid="link-logo">
-            <div className="flex items-center justify-center w-8 h-8 rounded-md bg-primary/10">
-              <Sparkles className="w-4 h-4 text-primary" />
-            </div>
+            <BrandLogo className="h-8 w-8" />
             <span className="font-bold text-sm">Healthy Habits</span>
           </div>
         </Link>
