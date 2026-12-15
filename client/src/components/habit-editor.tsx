@@ -234,7 +234,7 @@ export function HabitEditor({ open, onOpenChange, habit, prefill }: HabitEditorP
                             title={iconLabel(key)}
                             onClick={() => setIcon(key)}
                             className={cn(
-                              "flex h-10 w-10 items-center justify-center rounded-md border",
+                              "flex h-11 w-11 items-center justify-center rounded-md border",
                               icon === key
                                 ? "border-primary bg-primary/10"
                                 : "border-border hover:bg-muted",
@@ -264,7 +264,7 @@ export function HabitEditor({ open, onOpenChange, habit, prefill }: HabitEditorP
                   title={c}
                   onClick={() => setColor(c)}
                   className={cn(
-                    "h-10 w-10 rounded-full border-2",
+                    "h-11 w-11 rounded-full border-2",
                     COLOR_SWATCH[c],
                     color === c ? "border-foreground" : "border-transparent",
                   )}
@@ -306,7 +306,7 @@ export function HabitEditor({ open, onOpenChange, habit, prefill }: HabitEditorP
                   aria-pressed={scheduleDays.includes(day)}
                   onClick={() => toggleDay(day)}
                   className={cn(
-                    "h-10 min-w-11 rounded-md border px-2 text-sm font-medium",
+                    "h-11 min-w-11 rounded-md border px-2 text-sm font-medium",
                     scheduleDays.includes(day)
                       ? "border-primary bg-primary text-primary-foreground"
                       : "border-border hover:bg-muted",
