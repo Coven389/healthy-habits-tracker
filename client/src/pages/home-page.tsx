@@ -122,7 +122,7 @@ export default function HomePage() {
         {!account && (
           <Card className="mt-8 w-full max-w-md">
             <CardHeader>
-              <CardTitle>Continue as guest</CardTitle>
+              <CardTitle as="h2">Continue as guest</CardTitle>
               <CardDescription>
                 No account or password — your habits are saved only in this
                 browser, on this device. You can create an account later and
@@ -162,18 +162,31 @@ export default function HomePage() {
           </Card>
         )}
 
-        <img
-          src="/hero-wellness.png"
-          alt="Illustration of a calm, healthy daily routine"
-          className="mt-10 w-full max-w-3xl rounded-xl border object-cover"
-        />
+        <picture className="mt-10 w-full max-w-3xl">
+          <source
+            type="image/webp"
+            srcSet="/hero-wellness-480.webp 480w, /hero-wellness-768.webp 768w, /hero-wellness-1024.webp 1024w, /hero-wellness-1408.webp 1408w"
+            sizes="(max-width: 640px) calc(100vw - 2rem), 768px"
+          />
+          <img
+            src="/hero-wellness-1024.jpg"
+            srcSet="/hero-wellness-480.jpg 480w, /hero-wellness-768.jpg 768w, /hero-wellness-1024.jpg 1024w, /hero-wellness-1408.jpg 1408w"
+            sizes="(max-width: 640px) calc(100vw - 2rem), 768px"
+            width={1408}
+            height={768}
+            fetchPriority="high"
+            decoding="async"
+            alt="Illustration of a calm, healthy daily routine"
+            className="w-full rounded-xl border object-cover"
+          />
+        </picture>
 
         <div className="mt-10 grid w-full gap-4 sm:grid-cols-2">
           {FEATURES.map((feature) => (
             <Card key={feature.title}>
               <CardHeader>
                 <feature.icon className="h-5 w-5 text-primary" />
-                <CardTitle className="text-base">{feature.title}</CardTitle>
+                <CardTitle as="h2" className="text-base">{feature.title}</CardTitle>
                 <CardDescription>{feature.text}</CardDescription>
               </CardHeader>
             </Card>
@@ -188,7 +201,7 @@ export default function HomePage() {
             <Card key={step.title}>
               <CardHeader>
                 <step.icon className="h-5 w-5 text-primary" />
-                <CardTitle className="text-base">{step.title}</CardTitle>
+                <CardTitle as="h3" className="text-base">{step.title}</CardTitle>
                 <CardDescription>{step.text}</CardDescription>
               </CardHeader>
             </Card>
@@ -215,7 +228,7 @@ export default function HomePage() {
 
         <Card className="mt-12 w-full max-w-3xl">
           <CardHeader>
-            <CardTitle className="text-base">Ways to sign in</CardTitle>
+            <CardTitle as="h2" className="text-base">Ways to sign in</CardTitle>
             <CardDescription>
               Email and password (with a verification code), a magic link
               emailed to you, Google, or Microsoft. Already have an account?

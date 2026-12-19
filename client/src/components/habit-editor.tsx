@@ -69,9 +69,43 @@ export function HabitEditor({ open, onOpenChange, habit, prefill }: HabitEditorP
     setIconSearch("");
   }, [open, habit, prefill]);
 
+  const visibleIconKeys = ICON_GROUPS.flatMap((group) =>
+    group.icons.filter((k) =>
+      k.includes(iconSearch.trim().toLowerCase().replace(/\s+/g, "-")),
+    ),
+  );
+  const iconTabStop = visibleIconKeys.includes(icon) ? icon : visibleIconKeys[0];
   const weekStart = store.settings.weekStart;
   const orderedDays = Array.from({ length: 7 }, (_, i) => (weekStart + i) % 7);
   const state = habit ? habitState(habit) : "active";
+
+  // Roving tabindex for radio groups: one Tab stop, arrows/Home/End move
+  // focus and selection together (WAI-ARIA radio group pattern).
+  const handleRadioKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    group: string,
+  ) => {
+    const keys = ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"];
+    if (!keys.includes(event.key)) return;
+    const buttons = Array.from(
+      event.currentTarget
+        .closest("[data-radio-root]")
+        ?.querySelectorAll<HTMLButtonElement>(`[data-radio-group="${group}"]`) ?? [],
+    );
+    if (buttons.length === 0) return;
+    event.preventDefault();
+    const current = buttons.indexOf(event.currentTarget);
+    const nextIndex =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? buttons.length - 1
+          : event.key === "ArrowRight" || event.key === "ArrowDown"
+            ? (current + 1) % buttons.length
+            : (current - 1 + buttons.length) % buttons.length;
+    buttons[nextIndex].focus();
+    buttons[nextIndex].click();
+  };
 
   const toggleDay = (day: number) => {
     setScheduleDays((prev) => {
@@ -212,7 +246,7 @@ export function HabitEditor({ open, onOpenChange, habit, prefill }: HabitEditorP
               className="mt-1"
               aria-label="Search icons"
             />
-            <div className="mt-2 flex max-h-40 flex-col gap-2 overflow-y-auto pr-1">
+            <div data-radio-root className="mt-2 flex max-h-40 flex-col gap-2 overflow-y-auto pr-1" role="radiogroup" aria-label="Habit icon">
               {ICON_GROUPS.map((group) => {
                 const icons = group.icons.filter((k) =>
                   k.includes(iconSearch.trim().toLowerCase().replace(/\s+/g, "-")),
@@ -221,7 +255,7 @@ export function HabitEditor({ open, onOpenChange, habit, prefill }: HabitEditorP
                 return (
                   <div key={group.group}>
                     <p className="text-xs font-medium text-muted-foreground">{group.group}</p>
-                    <div className="mt-1 flex flex-wrap gap-1" role="radiogroup" aria-label={`${group.group} icons`}>
+                    <div className="mt-1 flex flex-wrap gap-1" role="group" aria-label={`${group.group} icons`}>
                       {icons.map((key) => {
                         const Icon = habitIcon(key);
                         return (
@@ -229,6 +263,9 @@ export function HabitEditor({ open, onOpenChange, habit, prefill }: HabitEditorP
                             key={key}
                             type="button"
                             role="radio"
+                            data-radio-group="icon"
+                            tabIndex={key === iconTabStop ? 0 : -1}
+                            onKeyDown={(e) => handleRadioKeyDown(e, "icon")}
                             aria-checked={icon === key}
                             aria-label={iconLabel(key)}
                             title={iconLabel(key)}
@@ -253,12 +290,15 @@ export function HabitEditor({ open, onOpenChange, habit, prefill }: HabitEditorP
 
           <fieldset>
             <legend className="text-sm font-medium">Color</legend>
-            <div className="mt-1 flex gap-2" role="radiogroup" aria-label="Habit color">
+            <div data-radio-root className="mt-1 flex flex-wrap gap-2" role="radiogroup" aria-label="Habit color">
               {HABIT_COLORS.map((c) => (
                 <button
                   key={c}
                   type="button"
                   role="radio"
+                  data-radio-group="color"
+                  tabIndex={color === c ? 0 : -1}
+                  onKeyDown={(e) => handleRadioKeyDown(e, "color")}
                   aria-checked={color === c}
                   aria-label={c}
                   title={c}
@@ -279,7 +319,7 @@ export function HabitEditor({ open, onOpenChange, habit, prefill }: HabitEditorP
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value as HabitCategory)}
-                className="h-10 rounded-md border border-input bg-background px-2 text-sm"
+                className="min-h-11 rounded-md border border-input bg-background px-2 text-sm"
               >
                 {HABIT_CATEGORIES.map((c) => (
                   <option key={c} value={c}>{c}</option>

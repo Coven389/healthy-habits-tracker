@@ -59,7 +59,7 @@ export default function ProgressPage() {
 
       <Card className="mt-6">
         <CardHeader>
-          <CardTitle className="text-base">Last 7 days</CardTitle>
+          <CardTitle as="h2" className="text-base">Last 7 days</CardTitle>
           <CardDescription>
             Percentage of scheduled habits completed each day. Rest days
             count as neither success nor failure.
@@ -77,13 +77,16 @@ export default function ProgressPage() {
               </BarChart>
             </ResponsiveContainer>
           </div>
+          <ul className="sr-only" aria-label="Daily completion values">
+            {lastSevenDays.map((d) => <li key={d.day}>{d.day}: {d.percent}%</li>)}
+          </ul>
           <p className="sr-only">Up to {maxScheduled} habits scheduled per day.</p>
         </CardContent>
       </Card>
 
       <Card className="mt-6">
         <CardHeader>
-          <CardTitle className="text-base">Weekly trend (8 weeks)</CardTitle>
+          <CardTitle as="h2" className="text-base">Weekly trend (8 weeks)</CardTitle>
           <CardDescription>Completion of scheduled habits, week by week.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
@@ -92,7 +95,7 @@ export default function ProgressPage() {
               <span className="w-28 shrink-0 text-muted-foreground">
                 {formatKey(week.weekStart, { month: "short", day: "numeric" })}
               </span>
-              <Progress value={week.percent ?? 0} className="flex-1" />
+              <Progress value={week.percent ?? 0} className="flex-1" aria-label={`Week of ${formatKey(week.weekStart)}: ${week.percent === null ? "no scheduled habits" : `${week.percent}% complete`}`} />
               <span className="w-12 text-right">
                 {week.percent === null ? "—" : `${week.percent}%`}
               </span>
@@ -103,14 +106,14 @@ export default function ProgressPage() {
 
       <Card className="mt-6">
         <CardHeader>
-          <CardTitle className="text-base">Last 12 weeks</CardTitle>
+          <CardTitle as="h2" className="text-base">Last 12 weeks</CardTitle>
           <CardDescription>
             Each square is a day; darker means more scheduled habits done.
             Hollow squares are rest days.
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="flex gap-1 overflow-x-auto pb-1" role="img" aria-label="12-week heatmap of daily completion">
+          <div className="flex gap-1 overflow-x-auto pb-1" role="img" aria-label="12-week heatmap of daily completion. Darker squares mean more scheduled habits done; hollow squares are rest days." tabIndex={0}>
             {grid.map((week, w) => (
               <div key={w} className="flex flex-col gap-1">
                 {week.map((cell) => (
@@ -142,7 +145,7 @@ export default function ProgressPage() {
 
       <Card className="mt-6">
         <CardHeader>
-          <CardTitle className="text-base">Habit by habit (30 days)</CardTitle>
+          <CardTitle as="h2" className="text-base">Habit by habit (30 days)</CardTitle>
           <CardDescription>
             Share of scheduled days completed. Editing a schedule never
             changes these past results.
@@ -154,14 +157,14 @@ export default function ProgressPage() {
             return (
               <div key={habit.id}>
                 <div className="mb-1 flex items-center justify-between text-sm">
-                  <span className="font-medium">{habit.name}</span>
+                  <span className="min-w-0 break-words font-medium">{habit.name}</span>
                   <span className="text-muted-foreground">
                     {stats.scheduled === 0
                       ? "not scheduled"
                       : `${stats.done}/${stats.scheduled} scheduled days`}
                   </span>
                 </div>
-                <Progress value={stats.percent ?? 0} />
+                <Progress value={stats.percent ?? 0} aria-label={`${habit.name}: ${stats.percent === null ? "not scheduled" : `${stats.percent}% of scheduled days complete`}`} />
               </div>
             );
           })}
@@ -170,14 +173,14 @@ export default function ProgressPage() {
 
       <Card className="mt-6">
         <CardHeader>
-          <CardTitle className="text-base">Weekday pattern</CardTitle>
+          <CardTitle as="h2" className="text-base">Weekday pattern</CardTitle>
           <CardDescription>Average completion by weekday, last 8 weeks.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
           {weekdays.map((day) => (
             <div key={day.weekday} className="flex items-center gap-3 text-sm">
               <span className="w-24 shrink-0">{DAY_LABELS[day.weekday]}</span>
-              <Progress value={day.percent ?? 0} className="flex-1" />
+              <Progress value={day.percent ?? 0} className="flex-1" aria-label={`${DAY_LABELS[day.weekday]}: ${day.percent === null ? "not enough data" : `${day.percent}% average completion`}`} />
               <span className="w-20 text-right text-muted-foreground">
                 {day.percent === null ? "not enough data" : `${day.percent}%`}
               </span>
@@ -189,7 +192,7 @@ export default function ProgressPage() {
       {patterns.length > 0 && (
         <Card className="mt-6">
           <CardHeader>
-            <CardTitle className="text-base">Patterns we noticed</CardTitle>
+            <CardTitle as="h2" className="text-base">Patterns we noticed</CardTitle>
             <CardDescription>
               Observations from your check-offs only — patterns, not proof of
               cause.

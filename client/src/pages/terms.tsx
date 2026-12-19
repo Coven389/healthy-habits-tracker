@@ -12,7 +12,7 @@ export default function Terms() {
       <div className="mx-auto w-full max-w-3xl px-4 py-10">
         <Card>
           <CardHeader>
-            <CardTitle>Terms of Service (Draft)</CardTitle>
+            <CardTitle as="h1">Terms of Service (Draft)</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-4 text-sm leading-relaxed">
             <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-900">

@@ -78,7 +78,7 @@ export function SyncStatus() {
           <Button
             size="sm"
             variant="outline"
-            className="h-6 px-2 text-xs"
+            className="h-11 min-h-11 px-3 text-xs"
             onClick={retrySync}
           >
             Retry

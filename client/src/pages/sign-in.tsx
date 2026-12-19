@@ -85,7 +85,7 @@ export default function SignIn() {
       <div className="mx-auto flex w-full max-w-md flex-col px-4 py-10">
         <Card>
           <CardHeader>
-            <CardTitle>
+            <CardTitle as="h1">
               {verifying ? "Verify your email" : "Welcome back"}
             </CardTitle>
             <CardDescription>
@@ -123,7 +123,9 @@ export default function SignIn() {
                 }}
                 className="flex flex-col gap-3"
               >
+                <label className="text-sm font-medium" htmlFor="sign-in-email">Email</label>
                 <Input
+                  id="sign-in-email"
                   type="email"
                   required
                   value={email}
@@ -132,7 +134,9 @@ export default function SignIn() {
                   autoComplete="email"
                   data-testid="input-account-email"
                 />
+                <label className="text-sm font-medium" htmlFor="sign-in-password">Password</label>
                 <Input
+                  id="sign-in-password"
                   type="password"
                   required
                   value={password}

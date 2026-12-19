@@ -12,3 +12,5 @@ vite.config.ts.*
 # Generated from client/brand-assets/*.b64 by scripts/decode-brand-assets.mjs
 client/public/brand/*.png
 client/public/favicon.png
+client/public/hero-wellness-*.webp
+client/public/hero-wellness-*.jpg

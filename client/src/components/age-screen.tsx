@@ -95,7 +95,7 @@ export function AgeScreen({
         <select
           value={month}
           onChange={(e) => setMonth(e.target.value)}
-          className="h-10 rounded-md border bg-background px-3 text-sm"
+          className="min-h-11 rounded-md border bg-background px-3 text-sm"
           data-testid="select-birth-month"
         >
           <option value="">Choose a month</option>

@@ -58,18 +58,49 @@ export function Sidebar({
   className,
   children,
   ...props
-}: React.HTMLAttributes<HTMLDivElement>) {
-  const { openMobile, setOpenMobile } = useSidebar();
+}: React.HTMLAttributes<HTMLElement>) {
+  const { openMobile, setOpenMobile, isMobile } = useSidebar();
+  const asideRef = React.useRef<HTMLElement>(null);
+  const wasOpenRef = React.useRef(false);
+
+  // Closed mobile sidebar is inert (not focusable / not in the a11y tree);
+  // opening moves focus into it, Escape or closing returns focus to trigger.
+  React.useEffect(() => {
+    const aside = asideRef.current;
+    if (aside) {
+      (aside as HTMLElement & { inert?: boolean }).inert = isMobile && !openMobile;
+    }
+    if (isMobile && openMobile) {
+      aside?.querySelector<HTMLElement>("a[href], button:not([disabled])")?.focus();
+    } else if (isMobile && wasOpenRef.current && !openMobile) {
+      document.getElementById("sidebar-trigger")?.focus();
+    }
+    wasOpenRef.current = openMobile;
+  }, [isMobile, openMobile]);
+
+  React.useEffect(() => {
+    if (!openMobile) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpenMobile(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [openMobile, setOpenMobile]);
+
   return (
     <>
       {openMobile ? (
-        <button
-          aria-label="Close navigation"
+        <div
+          aria-hidden="true"
           className="fixed inset-0 z-40 bg-black/50 md:hidden"
           onClick={() => setOpenMobile(false)}
         />
       ) : null}
       <aside
+        ref={asideRef}
+        id="app-sidebar"
+        aria-label="Primary"
+        aria-hidden={isMobile && !openMobile ? true : undefined}
         className={cn(
           "z-50 flex w-[var(--sidebar-width,14rem)] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground",
           "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:transition-transform",
@@ -89,12 +120,15 @@ export function SidebarTrigger({
   onClick,
   ...props
 }: React.ComponentProps<typeof Button>) {
-  const { toggle } = useSidebar();
+  const { toggle, openMobile } = useSidebar();
   return (
     <Button
+      id="sidebar-trigger"
       variant="ghost"
       size="icon"
-      aria-label="Toggle navigation"
+      aria-label={openMobile ? "Close navigation" : "Open navigation"}
+      aria-expanded={openMobile}
+      aria-controls="app-sidebar"
       className={cn("md:hidden", className)}
       onClick={(event) => {
         toggle();

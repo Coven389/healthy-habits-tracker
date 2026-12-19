@@ -125,8 +125,9 @@ function ArticleCard({
           <Button
             variant="ghost"
             size="icon"
-            className="ml-auto h-8 w-8"
-            aria-label={isSaved ? "Remove from saved" : "Save article"}
+            className="ml-auto"
+            aria-label={isSaved ? `Remove saved article: ${article.title}` : `Save article: ${article.title}`}
+            aria-pressed={isSaved}
             onClick={() => onToggleSaved(article.slug)}
             data-testid={`button-save-${article.slug}`}
           >
@@ -137,7 +138,7 @@ function ArticleCard({
             )}
           </Button>
         </div>
-        <CardTitle className="text-base leading-snug">
+        <CardTitle as="h2" className="text-base leading-snug">
           <Link
             href={`/articles/${article.slug}`}
             className="hover:underline"
@@ -212,6 +213,7 @@ export default function Articles() {
             key={c}
             size="sm"
             variant={category === c ? "default" : "outline"}
+            aria-pressed={category === c}
             onClick={() => setCategory(c)}
             data-testid={`filter-category-${c.toLowerCase()}`}
           >
@@ -221,6 +223,7 @@ export default function Articles() {
         <Button
           size="sm"
           variant={savedOnly ? "default" : "outline"}
+          aria-pressed={savedOnly}
           onClick={() => setSavedOnly((v) => !v)}
           data-testid="filter-saved"
         >
@@ -314,7 +317,7 @@ export function ArticleReader() {
 
       <Card className="mt-8 border-primary/40 bg-primary/5">
         <CardHeader className="pb-2">
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle as="h2" className="flex items-center gap-2 text-base">
             <Sparkles className="h-4 w-4 text-primary" /> Try it today
           </CardTitle>
         </CardHeader>
@@ -326,6 +329,7 @@ export function ArticleReader() {
       <div className="mt-6 flex flex-wrap gap-3">
         <Button
           variant={isSaved ? "default" : "outline"}
+          aria-pressed={isSaved}
           onClick={() => toggleSaved(article.slug)}
           data-testid="button-toggle-saved"
         >
@@ -338,6 +342,7 @@ export function ArticleReader() {
         </Button>
         <Button
           variant={isRead ? "default" : "outline"}
+          aria-pressed={isRead}
           onClick={() => toggleRead(article.slug)}
           data-testid="button-toggle-read"
         >

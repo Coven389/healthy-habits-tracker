@@ -23,7 +23,7 @@ export function PublicLayout({ children }: { children: ReactNode }) {
               data-testid="link-home-logo"
             >
               <BrandLogo className="h-9 w-9" />
-              <span className="text-base font-bold sm:text-lg">
+              <span className="hidden text-base font-bold min-[420px]:inline sm:text-lg">
                 Healthy Habits Tracker
               </span>
             </span>
@@ -74,24 +74,24 @@ export function PublicLayout({ children }: { children: ReactNode }) {
           </nav>
         </div>
       </header>
-      <main className="flex-1">{children}</main>
+      <main id="main-content" tabIndex={-1} className="flex-1 outline-none">{children}</main>
       <footer className="border-t">
         <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-sm text-muted-foreground">
           <span>Healthy Habits Tracker — seven small habits, one day at a time.</span>
           <span className="flex gap-4">
-            <Link href="/" className="underline">
+            <Link href="/" className="inline-block py-2 underline">
               Home
             </Link>
-            <Link href="/sign-in" className="underline">
+            <Link href="/sign-in" className="inline-block py-2 underline">
               Sign in
             </Link>
-            <Link href="/create-account" className="underline">
+            <Link href="/create-account" className="inline-block py-2 underline">
               Create account
             </Link>
-            <Link href="/privacy" className="underline">
+            <Link href="/privacy" className="inline-block py-2 underline">
               Privacy
             </Link>
-            <Link href="/terms" className="underline">
+            <Link href="/terms" className="inline-block py-2 underline">
               Terms
             </Link>
           </span>

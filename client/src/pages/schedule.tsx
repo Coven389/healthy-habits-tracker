@@ -33,13 +33,13 @@ export default function Schedule() {
 
       <Card className="mt-6">
         <CardHeader>
-          <CardTitle className="text-base">This week</CardTitle>
+          <CardTitle as="h2" className="text-base">This week</CardTitle>
           <CardDescription>
             Week starting {formatKey(weekStart)}. Filled dot = done, ring =
             scheduled, blank = rest day.
           </CardDescription>
         </CardHeader>
-        <CardContent className="overflow-x-auto">
+        <CardContent className="overflow-x-auto" tabIndex={0} aria-label="Weekly schedule table, scrollable horizontally">
           <table className="w-full min-w-[480px] text-sm">
             <thead>
               <tr>
@@ -52,7 +52,7 @@ export default function Schedule() {
                       key === today && "text-primary",
                     )}
                   >
-                    {DAY_LABELS[new Date(`${key}T12:00:00Z`).getUTCDay()]}
+                    {DAY_LABELS[new Date(`${key}T12:00:00Z`).getUTCDay()]}{key === today ? <span className="sr-only"> (today)</span> : null}
                   </th>
                 ))}
               </tr>

@@ -73,7 +73,7 @@ function ConnectedAccountsCard() {
   return (
     <Card className="mt-6">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
+        <CardTitle as="h2" className="flex items-center gap-2 text-base">
           <Link2 className="h-4 w-4 text-primary" />
           Connected sign-in methods
         </CardTitle>
@@ -144,7 +144,7 @@ function ArticleOfTheDayCard() {
           <Badge variant="secondary">{article.category}</Badge>
           <span>{article.readMinutes} min read</span>
         </CardDescription>
-        <CardTitle className="text-lg leading-snug">
+        <CardTitle as="h2" className="text-lg leading-snug">
           <Link href={`/articles/${article.slug}`} className="hover:underline">
             {article.title}
           </Link>
@@ -168,7 +168,7 @@ function SettingsCard() {
   return (
     <Card className="mt-6">
       <CardHeader>
-        <CardTitle className="text-base">Settings</CardTitle>
+        <CardTitle as="h2" className="text-base">Settings</CardTitle>
         <CardDescription>
           Week start shapes weekly targets, summaries and charts. The daily
           goal is optional and off unless you turn it on.
@@ -183,7 +183,7 @@ function SettingsCard() {
             onChange={(e) =>
               updateSettings({ ...settings, weekStart: Number(e.target.value) })
             }
-            className="h-10 rounded-md border border-input bg-background px-2 text-sm"
+            className="min-h-11 rounded-md border border-input bg-background px-2 text-sm"
             data-testid="select-week-start"
           >
             <option value={1}>Monday</option>
@@ -284,7 +284,7 @@ export default function Dashboard() {
       {store.pendingGuestImport && (
         <Card className="mt-6" role="dialog" aria-label="Bring your habits with you?">
           <CardHeader>
-            <CardTitle className="text-base">Bring your habits with you?</CardTitle>
+            <CardTitle as="h2" className="text-base">Bring your habits with you?</CardTitle>
             <CardDescription>
               This device has guest habit history. Import it into this
               account so it syncs everywhere, or keep it separate — it
@@ -324,7 +324,7 @@ export default function Dashboard() {
 
       <Card className="mt-6">
         <CardHeader>
-          <CardTitle className="text-base">This week</CardTitle>
+          <CardTitle as="h2" className="text-base">This week</CardTitle>
           <CardDescription>
             {summary.checkIns} check-ins
             {summary.bestDay
@@ -356,7 +356,7 @@ export default function Dashboard() {
 
       <Card className="mt-6">
         <CardHeader>
-          <CardTitle className="text-base">Your data</CardTitle>
+          <CardTitle as="h2" className="text-base">Your data</CardTitle>
           <CardDescription>
             {account
               ? `Signed in as ${account.email} — your check-offs sync to your account and are also kept on this device. Clearing this device's cache removes only the local copy. Resetting account history deletes your habit data on every device.`
@@ -440,6 +440,23 @@ export default function Dashboard() {
                     ? "Reset account history"
                     : "Delete guest history"}
               </Button>
+            </div>
+          )}
+          {account && (
+            <div className="rounded-md border p-3 text-sm leading-relaxed">
+              <p className="font-medium">Delete your account</p>
+              <p className="text-muted-foreground">
+                Account deletion is handled by an administrator so your
+                sign-in identity and all habit data are erased together.
+                Export anything you want to keep first, then contact the
+                privacy contact in the{" "}
+                <Link href="/privacy" className="underline">
+                  privacy policy
+                </Link>{" "}
+                from your account email. Resetting history above is not
+                account deletion — it keeps your account. Parents or
+                guardians can use the same contact about a child's data.
+              </p>
             </div>
           )}
         </CardContent>

@@ -203,7 +203,9 @@ export function VerifyCodeForm({
       }}
       className="flex flex-col gap-3"
     >
+      <label className="text-sm font-medium" htmlFor="verification-code">Verification code</label>
       <Input
+        id="verification-code"
         value={code}
         onChange={(event) =>
           setCode(event.target.value.replace(/\D/g, "").slice(0, 8))
@@ -229,7 +231,7 @@ export function VerifyCodeForm({
       </Button>
       <button
         type="button"
-        className="text-sm text-muted-foreground underline"
+        className="min-h-11 py-2 text-sm text-muted-foreground underline"
         onClick={onUseDifferentEmail}
       >
         Use a different email

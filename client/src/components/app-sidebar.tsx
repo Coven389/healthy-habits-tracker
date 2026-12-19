@@ -42,7 +42,7 @@ export function AppSidebar() {
           <SidebarGroupContent>
             <SidebarMenu>
               {navItems.map((item) => {
-                const isActive = location === item.url;
+                const isActive = location === item.url || (item.url === "/articles" && location.startsWith("/articles/"));
                 return (
                   <SidebarMenuItem key={item.title}>
                     <SidebarMenuButton
@@ -50,7 +50,7 @@ export function AppSidebar() {
                       isActive={isActive}
                       data-testid={`nav-${item.title.toLowerCase()}`}
                     >
-                      <Link href={item.url}>
+                      <Link href={item.url} aria-current={isActive ? "page" : undefined}>
                         <item.icon className="w-4 h-4" />
                         <span>{item.title}</span>
                       </Link>

@@ -25,6 +25,7 @@ import {
   mergeEntries,
   planMerge,
   purgeOrphanEntries,
+  sourceKeyIdRemap,
   type CloudEntry,
 } from "@/lib/merge";
 import {
@@ -995,15 +996,15 @@ async function mergeOnce(
       local.syncedHabitIds,
     );
     const plan = planMerge(localCandidates, cloud);
-    const idMap = new Map(plan.matched);
     // Guest legacy ids matched by sourceKey also remap their entries.
-    for (const habit of local.habits) {
-      if (idMap.has(habit.id)) continue;
-      const bySource = habit.sourceKey
-        ? cloud.find((c) => c.sourceKey === habit.sourceKey)
-        : undefined;
-      if (bySource) idMap.set(habit.id, bySource.id);
-    }
+    // Include pre-dedupe guest habits: dedupe can drop a guest default
+    // when the account cache holds the seeded cloud copy, while guest
+    // entries remain keyed by the legacy id.
+    const idMap = sourceKeyIdRemap(
+      [...local.habits, ...(doImport ? guest.habits : [])],
+      cloud,
+      plan.matched,
+    );
 
     const created: HabitDef[] = [];
     for (const habit of plan.create) {

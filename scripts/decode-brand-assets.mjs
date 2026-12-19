@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// PNGs are stored as base64 text because the repository push route is
+// Images are stored as base64 text because the repository push route is
 // UTF-8-only. Decoding is deterministic and every output is hash-verified.
 const assets = [
   ["app-icon-192.png", "client/public/brand/app-icon-192.png", "169385df6e1cfce95dc1d2818c6d6c2f8f7acf6b81f21977c6d43ceee5a3899a"],
@@ -21,6 +21,17 @@ const assets = [
   ["favicon.png", "client/public/favicon.png", "76500a62b90730dfe651f36755fe334ab3dd5229d319a1590954b0b47c929ea5"],
 ];
 
+const heroAssets = [
+  ["hero-wellness-480.webp", "client/public/hero-wellness-480.webp", "d4e49e8846be2547e9bac4562567e4dc83a1f0b06155df656db0211ebcb83bf1"],
+  ["hero-wellness-768.webp", "client/public/hero-wellness-768.webp", "a28d3d65d177ae94cb3ed37cb696199168ed45091fd60500ad31af2818e4d7c8"],
+  ["hero-wellness-1024.webp", "client/public/hero-wellness-1024.webp", "6be206423f76f25661ffa372697b0aba118a97e6cdcbb8fd3209d2261ce23a1f"],
+  ["hero-wellness-1408.webp", "client/public/hero-wellness-1408.webp", "d61202c432421dea94f0dbcc441ef0f3446ace10297b20c59a4a65d2d6fc5c07"],
+  ["hero-wellness-480.jpg", "client/public/hero-wellness-480.jpg", "9cf9fe9d7750605b5333bce9c60c82b86eff79940717f3195656f56f8104c276"],
+  ["hero-wellness-768.jpg", "client/public/hero-wellness-768.jpg", "c34c2c96629c2d683fba1581eb6e686332a2578b23adca4794f5dce0db0a4e3b"],
+  ["hero-wellness-1024.jpg", "client/public/hero-wellness-1024.jpg", "6f0fd507d5fba40850507f0fe61241fd9ca79e2942a27dae2500b509d05bb713"],
+  ["hero-wellness-1408.jpg", "client/public/hero-wellness-1408.jpg", "9fe533bb21443ad102f5d1b06c9316e760cda373030d083954f166ab4694593f"],
+];
+
 for (const [name, outputRelative, expectedSha256] of assets) {
   const source = path.join(root, "client/brand-assets", `${name}.b64`);
   const output = path.join(root, outputRelative);
@@ -34,4 +45,17 @@ for (const [name, outputRelative, expectedSha256] of assets) {
   await writeFile(output, bytes);
 }
 
-console.log(`Decoded and verified ${assets.length} brand PNG assets.`);
+for (const [name, outputRelative, expectedSha256] of heroAssets) {
+  const source = path.join(root, "client/hero-assets", `${name}.b64`);
+  const output = path.join(root, outputRelative);
+  const encoded = (await readFile(source, "utf8")).replace(/\s+/g, "");
+  const bytes = Buffer.from(encoded, "base64");
+  const actualSha256 = createHash("sha256").update(bytes).digest("hex");
+  if (actualSha256 !== expectedSha256) {
+    throw new Error(`Hero asset hash mismatch for ${name}: expected ${expectedSha256}, got ${actualSha256}`);
+  }
+  await mkdir(path.dirname(output), { recursive: true });
+  await writeFile(output, bytes);
+}
+
+console.log(`Decoded and verified ${assets.length} brand PNG assets and ${heroAssets.length} hero image assets.`);

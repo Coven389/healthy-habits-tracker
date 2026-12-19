@@ -63,7 +63,7 @@ export default function CreateAccount() {
       <div className="mx-auto flex w-full max-w-md flex-col px-4 py-10">
         <Card>
           <CardHeader>
-            <CardTitle>
+            <CardTitle as="h1">
               {verifying ? "Verify your email" : "Create your account"}
             </CardTitle>
             <CardDescription>
@@ -103,14 +103,18 @@ export default function CreateAccount() {
                 }}
                 className="flex flex-col gap-3"
               >
+                <label className="text-sm font-medium" htmlFor="create-name">Your name</label>
                 <Input
+                  id="create-name"
                   value={name}
                   onChange={(event) => setName(event.target.value)}
                   placeholder="Your name"
                   autoComplete="name"
                   data-testid="input-account-name"
                 />
+                <label className="text-sm font-medium" htmlFor="create-email">Email</label>
                 <Input
+                  id="create-email"
                   type="email"
                   required
                   value={email}
@@ -119,7 +123,9 @@ export default function CreateAccount() {
                   autoComplete="email"
                   data-testid="input-account-email"
                 />
+                <label className="text-sm font-medium" htmlFor="create-password">Password</label>
                 <Input
+                  id="create-password"
                   type="password"
                   required
                   minLength={8}

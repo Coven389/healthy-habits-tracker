@@ -34,7 +34,7 @@
   --muted-foreground: 138 18% 32%;
   --accent: 42 72% 61%; /* #E5BA55 sunshine gold, decorative fill */
   --accent-foreground: 148 36% 22%;
-  --destructive: 0 85% 58%;
+  --destructive: 0 72% 45%;
   --destructive-foreground: 0 0% 98%;
   --input: 110 18% 45%;
   --ring: 148 36% 22%;
@@ -88,83 +88,8 @@
   --destructive-border: hsl(from hsl(var(--destructive)) h s calc(l + var(--opaque-button-border-intensity)) / alpha);
 }
 
-.dark {
-  --button-outline: rgba(255,255,255, .10);
-  --badge-outline: rgba(255,255,255, .05);
-  --opaque-button-border-intensity: 9;
-  --elevate-1: rgba(255,255,255, .04);
-  --elevate-2: rgba(255,255,255, .09);
-  --background: 160 18% 7%;
-  --foreground: 150 20% 95%;
-  --border: 160 12% 17%;
-  --card: 160 15% 10%;
-  --card-foreground: 150 20% 95%;
-  --card-border: 160 12% 14%;
-  --sidebar: 160 15% 11%;
-  --sidebar-foreground: 150 20% 95%;
-  --sidebar-border: 160 12% 15%;
-  --sidebar-primary: 158 65% 50%;
-  --sidebar-primary-foreground: 160 50% 6%;
-  --sidebar-accent: 160 18% 17%;
-  --sidebar-accent-foreground: 150 20% 95%;
-  --sidebar-ring: 158 65% 50%;
-  --popover: 160 15% 13%;
-  --popover-foreground: 150 20% 95%;
-  --popover-border: 160 12% 17%;
-  --primary: 158 65% 50%;
-  --primary-foreground: 160 50% 6%;
-  --secondary: 160 18% 17%;
-  --secondary-foreground: 150 20% 95%;
-  --muted: 160 14% 17%;
-  --muted-foreground: 160 10% 58%;
-  --accent: 160 18% 17%;
-  --accent-foreground: 150 20% 95%;
-  --destructive: 0 68% 52%;
-  --destructive-foreground: 0 0% 98%;
-  --input: 160 14% 58%;
-  --ring: 158 65% 50%;
-  --chart-1: 158 65% 50%;
-  --chart-2: 280 60% 62%;
-  --chart-3: 200 72% 60%;
-  --chart-4: 35 88% 62%;
-  --chart-5: 340 72% 60%;
-  --shadow-2xs: 0px 2px 0px 0px hsl(217 91% 60% / 0.00);
-  --shadow-xs: 0px 2px 0px 0px hsl(217 91% 60% / 0.00);
-  --shadow-sm: 0px 2px 0px 0px hsl(217 91% 60% / 0.00), 0px 1px 2px -1px hsl(217 91% 60% / 0.00);
-  --shadow: 0px 2px 0px 0px hsl(217 91% 60% / 0.00), 0px 1px 2px -1px hsl(217 91% 60% / 0.00);
-  --shadow-md: 0px 2px 0px 0px hsl(217 91% 60% / 0.00), 0px 2px 4px -1px hsl(217 91% 60% / 0.00);
-  --shadow-lg: 0px 2px 0px 0px hsl(217 91% 60% / 0.00), 0px 4px 6px -1px hsl(217 91% 60% / 0.00);
-  --shadow-xl: 0px 2px 0px 0px hsl(217 91% 60% / 0.00), 0px 8px 10px -1px hsl(217 91% 60% / 0.00);
-  --shadow-2xl: 0px 2px 0px 0px hsl(217 91% 60% / 0.00);
-
-/* Fallback for older browsers */
-  --sidebar-primary-border: hsl(var(--sidebar-primary));
-  --sidebar-primary-border: hsl(from hsl(var(--sidebar-primary)) h s calc(l + var(--opaque-button-border-intensity)) / alpha);
-
-  /* Fallback for older browsers */
-  --sidebar-accent-border: hsl(var(--sidebar-accent));
-  --sidebar-accent-border: hsl(from hsl(var(--sidebar-accent)) h s calc(l + var(--opaque-button-border-intensity)) / alpha);
-
-  /* Fallback for older browsers */
-  --primary-border: hsl(var(--primary));
-  --primary-border: hsl(from hsl(var(--primary)) h s calc(l + var(--opaque-button-border-intensity)) / alpha);
-
-  /* Fallback for older browsers */
-  --secondary-border: hsl(var(--secondary));
-  --secondary-border: hsl(from hsl(var(--secondary)) h s calc(l + var(--opaque-button-border-intensity)) / alpha);
-
-  /* Fallback for older browsers */
-  --muted-border: hsl(var(--muted));
-  --muted-border: hsl(from hsl(var(--muted)) h s calc(l + var(--opaque-button-border-intensity)) / alpha);
-
-  /* Fallback for older browsers */
-  --accent-border: hsl(var(--accent));
-  --accent-border: hsl(from hsl(var(--accent)) h s calc(l + var(--opaque-button-border-intensity)) / alpha);
-
-  /* Fallback for older browsers */
-  --destructive-border: hsl(var(--destructive));
-  --destructive-border: hsl(from hsl(var(--destructive)) h s calc(l + var(--opaque-button-border-intensity)) / alpha);
-}
+/* Light-only by design (sunny planner brand); no dark-mode toggle/provider.
+   Dead .dark theme removed 2026-12-18; revisit only as a designed feature. */
 
 @layer base {
   * {

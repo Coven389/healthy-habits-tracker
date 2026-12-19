@@ -181,6 +181,27 @@ export function dedupeLocalHabits(habits: HabitDef[]): HabitDef[] {
   return out;
 }
 
+/**
+ * Source-key id remap for every pre-dedupe candidate. Guest default
+ * habits can disappear during dedupe when the account cache already
+ * holds the seeded cloud copy, but guest entries are still keyed by
+ * the legacy guest id; those ids must remap to the cloud UUID or
+ * mergeEntries would filter the imported history out.
+ */
+export function sourceKeyIdRemap(
+  candidates: HabitDef[],
+  cloud: HabitDef[],
+  existing: Map<string, string> = new Map(),
+): Map<string, string> {
+  const idMap = new Map(existing);
+  for (const habit of candidates) {
+    if (idMap.has(habit.id) || !habit.sourceKey) continue;
+    const bySource = cloud.find((c) => c.sourceKey === habit.sourceKey);
+    if (bySource) idMap.set(habit.id, bySource.id);
+  }
+  return idMap;
+}
+
 export interface CloudEntry {
   habitId: string;
   entryDate: string;
